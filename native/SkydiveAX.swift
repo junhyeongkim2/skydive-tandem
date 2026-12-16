@@ -466,12 +466,17 @@ if command == "send" {
 
   // 1. Open the field through voice mode, then turn the microphone off again.
   if launcher(root) != nil {
-    // After a task the menu offers "Stop Skydive and Hide Composer" for a few seconds. Wait for the
-    // plain item, which cannot end anything.
-    guard wait(7, { sessionItem(root, "Hide Composer") != nil }),
-      let hide = sessionItem(root, "Hide Composer"), press(hide),
-      wait(5, { launcher(root) == nil })
-    else { fail("panel_not_ready") }
+    // For up to a minute after a task the menu offers "Stop Skydive and Hide Composer" instead of the
+    // plain item. With "Stop Skydive" greyed out nothing is running, so that one cannot end anything.
+    func hideItem() -> AXUIElement? {
+      if let plain = sessionItem(root, "Hide Composer") { return plain }
+      guard let stop = sessionItem(root, "Stop Skydive"), get(stop, "AXEnabled") as? Bool == false
+      else { return nil }
+      return sessionItem(root, "Stop Skydive and Hide Composer")
+    }
+    guard wait(7, { launcher(root) == nil || hideItem() != nil }) else { fail("panel_not_ready") }
+    if launcher(root) != nil, let hide = hideItem() { press(hide) }
+    guard wait(5, { launcher(root) == nil }) else { fail("panel_not_ready") }
     pause(0.25)
   }
   guard let start = sessionItem(root, "Start Voice"), press(start) else { fail("voice_unavailable") }
