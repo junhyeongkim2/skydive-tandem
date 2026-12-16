@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { showsSimulator } from "../src/driver/mac.js";
+import { isSimulatorApp, showsSimulator } from "../src/driver/mac.js";
 import { assessRisk, needsApproval, oneLine, wrapTask } from "../src/policy.js";
 
 test("credentials and card numbers are blocked", () => {
@@ -77,4 +77,9 @@ test("Device Hub shows a simulator only when a booted one has that name and no r
   assert.equal(showsSimulator("Kim's iPhone – iOS 27.0", ["iPhone 18 Pro"], ["Kim's iPhone"]), false);
   assert.equal(showsSimulator("iPhone 18 Pro – iOS 27.0", ["iPhone 18 Pro"], ["iPhone 18 Pro"]), false, "same name");
   assert.equal(showsSimulator("", [""], []), false);
+});
+
+test("the old Simulator names still mean the simulator", () => {
+  for (const a of ["Simulator", "com.apple.iphonesimulator", "iOS Simulator"]) assert.equal(isSimulatorApp(a), true, a);
+  for (const a of ["Safari", "com.apple.dt.Xcode"]) assert.equal(isSimulatorApp(a), false, a);
 });

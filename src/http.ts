@@ -134,6 +134,7 @@ export function createHttpServer(engine: Engine, config: ServerConfig, opts: Htt
           screenshot: body?.screenshot === true,
           client,
           approval,
+          simulated,
         });
         const wait = Math.min(Number(body?.wait_seconds ?? 0) || 0, maxWait);
         const after = await engine.waitFor(job.id, wait * 1000);

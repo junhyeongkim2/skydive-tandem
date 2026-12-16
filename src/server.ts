@@ -7,7 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { clientSupportsElicitation, elicitApproval } from "./approval.js";
-import { TERMINAL, view, type ApprovalPlan, type Engine, type Job } from "./engine.js";
+import { failHint, TERMINAL, view, type ApprovalPlan, type Engine, type Job } from "./engine.js";
 import { assessRisk, MAX_TASK_CHARS, needsApproval, oneLine, type ApprovalMode } from "./policy.js";
 import { VERSION } from "./version.js";
 
@@ -161,6 +161,12 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
       const simulated = risk.level === "risky" && (await engine.driver.simulator(args.app));
       const required = needsApproval(config.approvalMode, risk, args.require_approval, args.app, undefined, simulated);
       const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
+      if (required) {
+        // Do not bother a person about a task that cannot start.
+        const code = await engine.driver.target({ app: args.app }).then(() => "", (err) => (err as { code?: string }).code);
+        if (code === "open_one_target_app_first")
+          return json({ state: "failed", done: true, verified: null, error: code, next: failHint(code) });
+      }
       if (required && config.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
         const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client });
         approval.status = answer.approved ? "approved" : "declined";

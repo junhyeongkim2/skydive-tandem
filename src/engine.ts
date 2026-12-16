@@ -573,7 +573,7 @@ export function nextStep(job: Job): string {
   }
 }
 
-function failHint(code?: string): string {
+export function failHint(code?: string): string {
   switch (code) {
     case "accessibility_required":
       return "Give the app that runs this server Accessibility access in System Settings > Privacy & Security, then retry.";

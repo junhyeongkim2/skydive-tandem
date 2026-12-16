@@ -148,3 +148,11 @@ test("risky words in a simulated phone run without a question, on a real app the
   assert.equal(real.error, "approval_declined");
   assert.equal(asked.length, 1);
 });
+
+test("a risky task for an app that is not open fails without asking anyone", async () => {
+  const { client, asked } = await connect({ elicit: () => true });
+  const r = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Send the draft", app: "Nope" } }));
+  assert.equal(r.error, "open_one_target_app_first");
+  assert.match(r.next, /skydive_apps/);
+  assert.equal(asked.length, 0);
+});

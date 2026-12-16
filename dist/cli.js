@@ -39630,6 +39630,11 @@ function createMcpServer(engine, config2) {
       const simulated = risk.level === "risky" && await engine.driver.simulator(args.app);
       const required2 = needsApproval(config2.approvalMode, risk, args.require_approval, args.app, void 0, simulated);
       const approval = { required: required2, reasons: risk.reasons, status: required2 ? "pending" : "not_needed" };
+      if (required2) {
+        const code = await engine.driver.target({ app: args.app }).then(() => "", (err) => err.code);
+        if (code === "open_one_target_app_first")
+          return json3({ state: "failed", done: true, verified: null, error: code, next: failHint(code) });
+      }
       if (required2 && config2.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
         const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client });
         approval.status = answer.approved ? "approved" : "declined";
@@ -39920,7 +39925,8 @@ function createHttpServer(engine, config2, opts2) {
           timeoutSeconds: timeout,
           screenshot: body?.screenshot === true,
           client,
-          approval
+          approval,
+          simulated
         });
         const wait = Math.min(Number(body?.wait_seconds ?? 0) || 0, maxWait);
         const after = await engine.waitFor(job.id, wait * 1e3);
@@ -40121,6 +40127,9 @@ function helper(command, input2, timeoutMs, signal) {
     child.stdin.end(JSON.stringify(input2));
   });
 }
+function isSimulatorApp(app) {
+  return ["simulator", "ios simulator", "iphone simulator", "com.apple.iphonesimulator"].includes(app.trim().toLowerCase());
+}
 function showsSimulator(title, booted, physical) {
   const name = title.split(" \u2013 ")[0].trim();
   return name !== "" && booted.includes(name) && !physical.includes(name);
@@ -40151,7 +40160,12 @@ var MacDriver = class {
     return r.apps ?? [];
   }
   async target(q) {
-    return await helper("target", q, 6e3);
+    try {
+      return await helper("target", q, 6e3);
+    } catch (err) {
+      if (err.code !== "open_one_target_app_first" || !isSimulatorApp(q.app)) throw err;
+      return await helper("target", { ...q, app: "com.apple.dt.Devices" }, 6e3);
+    }
   }
   async simulator(app) {
     try {

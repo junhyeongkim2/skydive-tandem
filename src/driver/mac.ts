@@ -67,6 +67,10 @@ function helper(command: string, input: object, timeoutMs: number, signal?: Abor
   });
 }
 
+export function isSimulatorApp(app: string): boolean {
+  return ["simulator", "ios simulator", "iphone simulator", "com.apple.iphonesimulator"].includes(app.trim().toLowerCase());
+}
+
 /** Device Hub titles its window "<device name> – <OS version>". */
 export function showsSimulator(title: string, booted: string[], physical: string[]): boolean {
   const name = title.split(" – ")[0].trim();
@@ -105,7 +109,13 @@ export class MacDriver implements SkydiveDriver {
   }
 
   async target(q: TargetQuery): Promise<TargetInfo> {
-    return (await helper("target", q, 6000)) as unknown as TargetInfo;
+    try {
+      return (await helper("target", q, 6000)) as unknown as TargetInfo;
+    } catch (err) {
+      // Agents still say "Simulator". Xcode 27 replaced that app with Device Hub.
+      if ((err as { code?: string }).code !== "open_one_target_app_first" || !isSimulatorApp(q.app)) throw err;
+      return (await helper("target", { ...q, app: "com.apple.dt.Devices" }, 6000)) as unknown as TargetInfo;
+    }
   }
 
   async simulator(app: string): Promise<boolean> {
