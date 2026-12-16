@@ -41,7 +41,19 @@ export function clientSupportsElicitation(server: Server): boolean {
   return Boolean(server.getClientCapabilities()?.elicitation);
 }
 
-/** Ask through the MCP client. Anything but an explicit yes is a no. */
+/**
+ * The question as the MCP client shows it. Clients cut long messages (Claude Code folds
+ * everything after a few lines), so the app, the task and the reason come first.
+ */
+export function question(req: { task: string; app: string; reasons: string[] }): string {
+  const why = req.reasons.length ? ` It ${req.reasons.join(", ")}.` : "";
+  return `Let Skydive do this in ${req.app}?${why}\n“${req.task}”`;
+}
+
+/** Long enough to answer from a phone. The job is not queued yet, so nothing else waits for it. */
+const ANSWER_MS = 30 * 60_000;
+
+/** Ask through the MCP client: one press on Accept or Decline. Anything but an explicit yes is a no. */
 export async function elicitApproval(
   server: Server,
   req: { task: string; app: string; reasons: string[]; client: string },
@@ -50,16 +62,16 @@ export async function elicitApproval(
     const res = await server.elicitInput(
       {
         mode: "form",
-        message: describe(req),
+        message: question(req),
+        // Keep a field in the form: Codex accepts forms without fields by itself in some modes.
+        // It starts at yes, so a person only has to press Accept.
         requestedSchema: {
           type: "object",
-          properties: {
-            approve: { type: "boolean", title: "Run this on my desktop", default: false },
-          },
+          properties: { approve: { type: "boolean", title: "Run it on my Mac", default: true } },
           required: ["approve"],
         },
       },
-      { timeout: 180_000 },
+      { timeout: ANSWER_MS },
     );
     return { approved: res.action === "accept" && res.content?.approve === true, via: "mcp_elicitation" };
   } catch {

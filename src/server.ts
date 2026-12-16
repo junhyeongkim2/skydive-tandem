@@ -158,7 +158,8 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
           next: "Never hand credentials or card details to Skydive. Ask the user to do this step themselves.",
         });
       }
-      const required = needsApproval(config.approvalMode, risk, args.require_approval, args.app);
+      const simulated = risk.level === "risky" && (await engine.driver.simulator(args.app));
+      const required = needsApproval(config.approvalMode, risk, args.require_approval, args.app, undefined, simulated);
       const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
       if (required && config.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
         const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client });
@@ -173,6 +174,7 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
         screenshot: args.screenshot ?? config.screenshotDefault,
         client,
         approval,
+        simulated,
       });
       return render(await waitWithProgress(engine, job.id, clampWait(args.wait_seconds), extra));
     },

@@ -72,6 +72,8 @@ export interface JobSpec {
   /** Who asked: claude-code, codex, http, ... */
   client: string;
   approval: ApprovalPlan;
+  /** Runs without asking because the target is a simulated phone. Checked again before it starts. */
+  simulated?: boolean;
 }
 
 export interface JobEvent {
@@ -322,6 +324,8 @@ export class Engine {
       if (!st.installed) throw new Fail("failed", "skydive_not_installed");
       if (st.working || st.voice) throw new Fail("failed", "skydive_busy", "Skydive is already working on something.");
       if (st.draft) throw new Fail("failed", "existing_draft", "Clear the text in the Skydive field first.");
+      if (job.simulated && job.approval.status !== "approved" && !(await driver.simulator(job.app)))
+        throw new Fail("failed", "simulator_changed", "The window no longer shows a simulated phone.");
       wasOpen = st.open;
       const target = await driver.target({ app: job.app, activate: true, expected: job.expectedText });
       job.target = target;
@@ -329,7 +333,7 @@ export class Engine {
       if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start");
 
       // 4. Hand over the task: send it, or write it and wait for a person to press Return.
-      job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved");
+      job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved", job.simulated);
       this.record(job, "submitting");
       const handedOver = Date.now();
       if (this.opts.start() === "auto") {
@@ -586,6 +590,8 @@ function failHint(code?: string): string {
       return "expected_text is already on screen, so it cannot prove success. Pick text that only appears after the task.";
     case "desktop_busy":
       return "Another agent is using Skydive. Try again when it finishes.";
+    case "simulator_changed":
+      return "Bring the simulator back to the front of its window, then retry.";
     case "skydive_paused":
       return "Skydive stopped halfway: the user pressed Stop, or it ran into a limit. Check the screen, then ask before retrying.";
     case "voice_unavailable":

@@ -18,6 +18,10 @@ You write the attacks and read the evidence. Skydive plays the very impatient us
 - Android: `emulator -avd <name> &`, `adb install -r app.apk`, `adb shell monkey -p <pkg> 1` to launch.
   Target for Skydive: the emulator window's app name from `skydive_apps` (often `qemu-system-aarch64`
   or `Android Emulator`).
+- Use an English simulator keyboard for English input. With a Korean keyboard Skydive can get lost in keyboard menus. For a
+  new simulator, before its first real use:
+  `xcrun simctl spawn <UDID> defaults write -g AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic"`, then restart it.
+- In Device Hub, select the simulator in the sidebar first. Its window must show that device, or the task asks for approval.
 - Start log capture before testing:
   - iOS: `xcrun simctl spawn booted log stream --level error --predicate 'process == "<App>"' > qa/ios.log &`
   - Android: `adb logcat -c && adb logcat '*:E' > qa/android.log &`
@@ -39,7 +43,8 @@ Read the app's screens from the code. For each screen, write 5–10 attacks, for
 
 ## 3. Run each attack through Skydive
 
-One attack per `skydive_run`, `screenshot: true`, a short `timeout_seconds` (60), and an
+One attack per `skydive_run`, `screenshot: true`, `timeout_seconds` around 120 (a slow connection can
+triple the time), and an
 `expected_text` when the correct behaviour shows text (a validation message, a success toast).
 
 Example:
@@ -49,7 +54,7 @@ skydive_run {
   "task": "In the Simulator, on the Sign up screen, paste a 300-character name with emoji into Name, tap Create account twice quickly, then stop.",
   "expected_text": "Name is too long",
   "screenshot": true,
-  "timeout_seconds": 60
+  "timeout_seconds": 120
 }
 ```
 

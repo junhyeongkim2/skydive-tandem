@@ -31,6 +31,8 @@ export interface TargetInfo {
   pid: number;
   name: string;
   bundleId?: string;
+  /** Title of the front window. */
+  title?: string;
   /** Whether expected text is visible in the target's front window. */
   match?: boolean;
 }
@@ -78,6 +80,8 @@ export interface SkydiveDriver {
   status(): Promise<SkydiveState>;
   apps(): Promise<AppInfo[]>;
   target(q: TargetQuery): Promise<TargetInfo>;
+  /** Whether this app is showing a simulated phone right now, and not a real one. */
+  simulator(app: string): Promise<boolean>;
   /** Write the task into Skydive's field and bring Skydive forward. A person presses Return. */
   draft(q: { text: string; targetPid: number }): Promise<DraftResult>;
   /** Remove a draft nobody sent. Only removes exactly this text. */

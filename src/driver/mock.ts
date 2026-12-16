@@ -31,6 +31,8 @@ export interface MockOptions {
   returnMs?: number;
   outcome?: MockOutcome;
   trusted?: boolean;
+  /** Pretend the simulator window shows a real phone. */
+  realPhone?: boolean;
   /** Pretend Skydive's task store cannot be read. */
   noRecords?: boolean;
   /** Pretend the user already typed something into Skydive. */
@@ -104,6 +106,10 @@ export class MockDriver implements SkydiveDriver {
 
   async apps(): Promise<AppInfo[]> {
     return this.appList;
+  }
+
+  async simulator(app: string): Promise<boolean> {
+    return !this.opts.realPhone && ["simulator", "com.apple.iphonesimulator"].includes(app.toLowerCase());
   }
 
   async target(q: TargetQuery): Promise<TargetInfo> {

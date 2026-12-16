@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { question } from "../src/approval.js";
 import { createMcpServer, type ServerConfig } from "../src/server.js";
 import { setup, tmp } from "./helpers.js";
 
@@ -25,15 +26,17 @@ async function connect(opts: { elicit?: (approve: boolean) => boolean; approver?
     { capabilities: opts.elicit ? { elicitation: { form: {} } } : {} },
   );
   const asked: string[] = [];
+  const forms: Record<string, unknown>[] = [];
   if (opts.elicit) {
     client.setRequestHandler(ElicitRequestSchema, async (req) => {
       asked.push(String(req.params.message));
+      forms.push((req.params as { requestedSchema: { properties: Record<string, unknown> } }).requestedSchema.properties);
       const yes = opts.elicit!(true);
       return yes ? { action: "accept", content: { approve: true } } : { action: "decline" };
     });
   }
   await Promise.all([server.connect(a), client.connect(b)]);
-  return { ...env, client, asked };
+  return { ...env, client, asked, forms };
 }
 
 const parse = (r: any) => JSON.parse(r.content[0].text);
@@ -126,4 +129,22 @@ test("the bundled CLI serves MCP over stdio (mock driver)", async () => {
   } finally {
     await client.close();
   }
+});
+
+test("the approval question is short, says why, and always has a field to answer", async () => {
+  const { client, asked, forms } = await connect({ elicit: () => false });
+  await client.callTool({ name: "skydive_run", arguments: { task: "Send the draft", app: "Mail" } });
+  assert.equal(asked[0], "Let Skydive do this in Mail? It sends or publishes something.\n“Send the draft”");
+  assert.equal(asked[0], question({ task: "Send the draft", app: "Mail", reasons: ["sends or publishes something"] }));
+  assert.ok(Object.keys(forms[0]).length > 0, "clients may auto-accept a form without fields");
+});
+
+test("risky words in a simulated phone run without a question, on a real app they ask", async () => {
+  const { client, asked } = await connect({ elicit: () => false });
+  const sim = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Tap Create account", app: "Simulator" } }));
+  assert.equal(sim.approval.status, "not_needed");
+  assert.equal(asked.length, 0);
+  const real = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Click Create account", app: "Safari" } }));
+  assert.equal(real.error, "approval_declined");
+  assert.equal(asked.length, 1);
 });

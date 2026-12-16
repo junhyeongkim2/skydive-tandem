@@ -302,6 +302,9 @@ if command == "target" {
     "pid": app.processIdentifier, "name": app.localizedName ?? query,
     "bundleId": app.bundleIdentifier ?? "",
   ]
+  if let front = get(root, "AXFocusedWindow") ?? get(root, "AXMainWindow") {
+    result["title"] = string(front as! AXUIElement, "AXTitle")
+  }
   if let expected = input["expected"] as? String, !expected.isEmpty {
     guard let window = get(root, "AXFocusedWindow") ?? get(root, "AXMainWindow") else {
       fail("no_target_window")

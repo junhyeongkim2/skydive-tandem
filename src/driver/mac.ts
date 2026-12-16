@@ -4,7 +4,9 @@
  * stdin and reading JSON from stdout. The prompt never touches disk.
  */
 import { spawn, execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { paths } from "../paths.js";
 import {
@@ -65,6 +67,31 @@ function helper(command: string, input: object, timeoutMs: number, signal?: Abor
   });
 }
 
+/** Device Hub titles its window "<device name> – <OS version>". */
+export function showsSimulator(title: string, booted: string[], physical: string[]): boolean {
+  const name = title.split(" – ")[0].trim();
+  return name !== "" && booted.includes(name) && !physical.includes(name);
+}
+
+async function bootedSimulators(): Promise<string[]> {
+  const { stdout } = await run("/usr/bin/xcrun", ["simctl", "list", "devices", "booted", "-j"], { timeout: 10_000 });
+  const lists = Object.values((JSON.parse(stdout) as { devices: Record<string, { name: string }[]> }).devices);
+  return lists.flat().map((d) => d.name);
+}
+
+async function physicalDevices(): Promise<string[]> {
+  const dir = mkdtempSync(join(tmpdir(), "skydive-tandem-"));
+  try {
+    const file = join(dir, "devices.json");
+    await run("/usr/bin/xcrun", ["devicectl", "list", "devices", "--json-output", file], { timeout: 15_000 });
+    type Device = { deviceProperties?: { name?: string }; hardwareProperties?: { reality?: string } };
+    const { devices } = (JSON.parse(readFileSync(file, "utf8")) as { result: { devices: Device[] } }).result;
+    return devices.filter((d) => d.hardwareProperties?.reality !== "simulated").map((d) => d.deviceProperties?.name ?? "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export class MacDriver implements SkydiveDriver {
   readonly name = "macos";
 
@@ -79,6 +106,19 @@ export class MacDriver implements SkydiveDriver {
 
   async target(q: TargetQuery): Promise<TargetInfo> {
     return (await helper("target", q, 6000)) as unknown as TargetInfo;
+  }
+
+  async simulator(app: string): Promise<boolean> {
+    try {
+      const target = await this.target({ app });
+      if (target.bundleId === "com.apple.iphonesimulator") return true;
+      // Xcode 27's Device Hub shows simulators and real devices in the same window.
+      if (target.bundleId !== "com.apple.dt.Devices" || !target.title) return false;
+      const [booted, physical] = await Promise.all([bootedSimulators(), physicalDevices()]);
+      return showsSimulator(target.title, booted, physical);
+    } catch {
+      return false; // not provably a simulator: ask as usual
+    }
   }
 
   async draft(q: { text: string; targetPid: number }): Promise<DraftResult> {

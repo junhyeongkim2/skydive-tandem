@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { showsSimulator } from "../src/driver/mac.js";
 import { assessRisk, needsApproval, oneLine, wrapTask } from "../src/policy.js";
 
 test("credentials and card numbers are blocked", () => {
@@ -51,4 +52,29 @@ test("tasks become one line with a scope preamble", () => {
   assert.match(wrapped, /^Work only in Simulator\./);
   assert.match(wrapped, /Do not send messages/);
   assert.match(wrapTask("x", "Mail", true), /The user approved this task\./);
+});
+
+test("typing into an Email field is not sending an email", () => {
+  for (const t of ["Click the Email field and type a@b.co", "Tap the email input", "Clear the E-mail box"])
+    assert.equal(assessRisk(t).level, "normal", t);
+  for (const t of ["Email the report to Kim", "Send it to the email address on screen", "Reply to the e-mail"])
+    assert.equal(assessRisk(t).level, "risky", t);
+  for (const t of ["Click Create account", "회원가입 버튼 눌러"]) assert.equal(assessRisk(t).level, "risky", t);
+});
+
+test("a simulated phone runs risky words without asking, but nothing else is loosened", () => {
+  const risky = assessRisk("Tap Create account");
+  assert.equal(needsApproval("risky", risky, false, "Device Hub", [], true), false);
+  assert.equal(needsApproval("risky", risky, false, "Device Hub", [], false), true, "real phone");
+  assert.equal(needsApproval("risky", risky, true, "Device Hub", [], true), true, "forced");
+  assert.equal(needsApproval("always", risky, false, "Device Hub", [], true), true, "always");
+  assert.equal(needsApproval("risky", assessRisk("Type my password"), false, "Device Hub", [], true), true, "blocked");
+  assert.match(wrapTask("x", "Device Hub", false, true), /simulated phone.*Never enter real passwords/);
+});
+
+test("Device Hub shows a simulator only when a booted one has that name and no real phone does", () => {
+  assert.equal(showsSimulator("iPhone 18 Pro – iOS 27.0", ["iPhone 18 Pro"], ["Kim's iPhone"]), true);
+  assert.equal(showsSimulator("Kim's iPhone – iOS 27.0", ["iPhone 18 Pro"], ["Kim's iPhone"]), false);
+  assert.equal(showsSimulator("iPhone 18 Pro – iOS 27.0", ["iPhone 18 Pro"], ["iPhone 18 Pro"]), false, "same name");
+  assert.equal(showsSimulator("", [""], []), false);
 });

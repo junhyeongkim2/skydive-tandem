@@ -192,3 +192,11 @@ test("screenshots and the journal are written", async () => {
   const lines = readFileSync(join(dir, "jobs.jsonl"), "utf8").trim().split("\n");
   assert.equal(JSON.parse(lines[0]).state, "completed");
 });
+
+test("a job excused as a simulator does not run once the window shows a real phone", async () => {
+  const { engine, driver } = setup({ realPhone: true });
+  const job = engine.submit(spec({ app: "Simulator", task: "Tap Create account", expectedText: undefined, simulated: true }));
+  const done = await engine.waitFor(job.id, 5000);
+  assert.equal(done?.error, "simulator_changed");
+  assert.equal(driver.submitted.length, 0);
+});

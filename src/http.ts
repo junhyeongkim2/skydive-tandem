@@ -121,7 +121,8 @@ export function createHttpServer(engine: Engine, config: ServerConfig, opts: Htt
         if (!Number.isInteger(timeout) || timeout < 5 || timeout > 1800) return send(res, 400, { error: "invalid_timeout" });
         const risk = assessRisk(`${task} ${app}`);
         if (risk.level === "blocked") return send(res, 403, { state: "rejected", error: "blocked_by_policy", reasons: risk.reasons });
-        const required = needsApproval(config.approvalMode, risk, body?.require_approval === true, app);
+        const simulated = risk.level === "risky" && (await engine.driver.simulator(app));
+        const required = needsApproval(config.approvalMode, risk, body?.require_approval === true, app, undefined, simulated);
         const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
         const expected = typeof body?.expected_text === "string" ? body.expected_text.trim().slice(0, 200) : undefined;
         const client = typeof body?.client === "string" ? `http:${body.client.slice(0, 40)}` : "http";
