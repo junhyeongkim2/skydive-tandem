@@ -25,6 +25,12 @@ Open the editor yourself (`open -a iMovie` / `open -a CapCut`). One step per `sk
 4. "Add the title 'Skydive Tandem' using the Standard title over the first 2 seconds, then stop."
 5. "Export with File > Share > File at 1080p High quality to the Desktop as final.mp4, then stop."
 
+In CapCut (works without signing in):
+- The first step should also say "close any promo window and dismiss the yellow tips".
+- Give full file paths and say "use Command+Shift+G in the file dialog to type the folder path".
+- Ask for a transition "without a Pro icon". New titles are white at size 15: on a light first shot, name a dark color in the same step.
+  Size 40 already runs off the frame.
+
 ## 3. You again (verify)
 
 - `ffprobe` the export: duration, resolution, audio stream present.

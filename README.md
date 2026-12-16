@@ -213,7 +213,7 @@ Completion detection: the bridge polls Skydive's Session menu (Stop Skydive is e
 been working at least once, waits for it to stay idle for a settle period (1.5 s by default), then checks how Skydive filed
 that task in its local task store (read-only, and only the task with exactly this text). Verification looks for
 `expected_text` in the target app's front window through Accessibility (secure fields are never read).
-More: [docs/architecture.md](docs/architecture.md).
+More: [docs/architecture.md](docs/architecture.md). What worked and what failed on a real Mac: [docs/results.md](docs/results.md).
 
 ## Status and limits
 
