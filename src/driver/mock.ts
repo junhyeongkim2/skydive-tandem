@@ -9,10 +9,11 @@ import {
   type AppInfo,
   type DraftResult,
   type SkydiveDriver,
+  type SendResult,
   type SkydiveState,
-  type SpeakResult,
   type TargetInfo,
   type TargetQuery,
+  type TaskRecord,
 } from "../types.js";
 
 export type MockOutcome =
@@ -21,7 +22,8 @@ export type MockOutcome =
   | "stall" // keeps working until stopped
   | "never_start" // Return clears the field, but Skydive never starts
   | "no_return" // nobody presses Return
-  | "no_hang_up"; // voice: the work succeeds, but Skydive stays on the line
+  | "paused" // Skydive gives up halfway and files the task as paused
+  | "waiting"; // Skydive goes idle without finishing the task, e.g. to ask something
 
 export interface MockOptions {
   workMs?: number;
@@ -29,6 +31,8 @@ export interface MockOptions {
   returnMs?: number;
   outcome?: MockOutcome;
   trusted?: boolean;
+  /** Pretend Skydive's task store cannot be read. */
+  noRecords?: boolean;
   /** Pretend the user already typed something into Skydive. */
   draft?: boolean;
 }
@@ -47,7 +51,7 @@ export class MockDriver implements SkydiveDriver {
   private draft_: boolean;
   private open = false;
   private revealed = new Set<string>();
-  private voice = false;
+  private filed: TaskRecord | null = null;
   private pendingText: string | null = null;
   private returnAt: number | null = null;
   readonly submitted: string[] = [];
@@ -72,13 +76,14 @@ export class MockDriver implements SkydiveDriver {
       this.draft_ = false;
       if (outcome !== "never_start") {
         this.working = true;
+        this.filed = { state: "active" };
         this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
       }
     }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
-      const stays = this.voice && outcome === "no_hang_up";
-      if (!stays) this.working = this.voice = false;
-      if ((outcome === "success" || stays) && this.pendingText) this.revealed.add(this.pendingText);
+      this.working = false;
+      if (outcome !== "waiting") this.filed = outcome === "paused" ? { state: "done", reason: "paused" } : { state: "done" };
+      if (outcome === "success" && this.pendingText) this.revealed.add(this.pendingText);
     }
   }
 
@@ -91,7 +96,7 @@ export class MockDriver implements SkydiveDriver {
       open: this.open,
       working: this.working,
       draft: this.draft_,
-      voice: this.voice,
+      voice: false,
       editor: true,
       pid: this.pid,
     };
@@ -129,13 +134,16 @@ export class MockDriver implements SkydiveDriver {
     return { pid: this.pid, delivery: "awaiting_return" };
   }
 
-  async speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult> {
-    if (this.working) throw new DriverError("skydive_busy");
-    if (this.draft_) throw new DriverError("existing_draft");
-    this.submitted.push(q.text);
-    this.open = this.working = this.voice = true;
-    this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
-    return { pid: this.pid, delivery: "spoken", micMuted: true };
+  async send(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SendResult> {
+    await this.draft(q);
+    this.returnAt = Date.now();
+    this.tick();
+    return { pid: this.pid, delivery: "sent", micMs: 0 };
+  }
+
+  async record(): Promise<TaskRecord | null> {
+    this.tick();
+    return this.opts.noRecords ? null : this.filed;
   }
 
   async clearDraft(): Promise<boolean> {
@@ -149,7 +157,7 @@ export class MockDriver implements SkydiveDriver {
     this.tick();
     if (!this.working) return false;
     this.stops++;
-    this.working = this.voice = false;
+    this.working = false;
     return true;
   }
 

@@ -2,21 +2,24 @@
 //
 // It talks to the official Skydive app through the macOS Accessibility API. One command per
 // run: JSON in on stdin, JSON out on stdout. It never reads the screen contents, never uses the
-// clipboard, never sends keystrokes or clicks, and refuses to write into anything that is not
-// signed by OpenAI. Skydive ignores Return keys sent by programs, so a task starts in one of two
-// ways: `draft` writes it and a person presses Return, or `speak` says it out loud to Skydive's
-// own voice mode and mutes the microphone right after.
+// clipboard, never clicks, and refuses to write into anything that is not signed by OpenAI.
 //
-// Commands: status, apps, target, draft, clear, speak, stop, hide
+// An idle Skydive field ignores keys sent by programs, so a task starts in one of two ways:
+//   draft  writes the task into the field, and a person presses Return
+//   send   opens the field by starting voice mode, turns voice off, then types the task and
+//          Return to Skydive's process only. The microphone is on for about a second.
 //
+// Commands: status, apps, target, draft, clear, send, record, stop, hide
+//
+// `send` uses the method found by Envious-Labs-LLC/skydive-skill (MIT License). `record` uses the
+// task store described by wangyuxinwhy/skydive-cli (MIT License, Copyright (c) 2026 wangyuxinwhy).
 // Derived from src/SkyAX.swift in 1510207073/skydive-bridge (MIT License, Copyright (c) 2026
 // 1510207073 and Skydive Bridge contributors), with lessons from gulbaki/skydive-mcp
 // (MIT License, Copyright (c) 2026 gulbaki). See NOTICE.
 
 import AppKit
 import ApplicationServices
-import AudioToolbox
-import CoreAudio
+import SQLite3
 import Security
 
 typealias Record = [String: Any]
@@ -229,15 +232,24 @@ func panelState(_ app: NSRunningApplication) -> Record {
   ]
 }
 
-/// Turn voice mode off. Returns whether it was on and is off now.
+func wait(_ seconds: Double, _ ready: () -> Bool) -> Bool {
+  let end = Date(timeIntervalSinceNow: seconds)
+  while Date() < end {
+    if ready() { return true }
+    pause(0.05)
+  }
+  return ready()
+}
+
+/// Turn voice mode off. True only when Skydive's menu confirms it.
 @discardableResult
 func stopVoice(_ root: AXUIElement) -> Bool {
-  var pressed = false
-  for _ in 0..<12 {
-    guard let item = sessionItem(root, "Stop Voice") else { return pressed }
-    press(item)
-    pressed = true
-    pause(0.25)
+  for _ in 0..<8 {
+    if let item = sessionItem(root, "Stop Voice") { press(item) }
+    if wait(1.2, { sessionItem(root, "Stop Voice") == nil && sessionItem(root, "Start Voice") != nil })
+    {
+      return true
+    }
   }
   return false
 }
@@ -315,13 +327,10 @@ if command == "stop" {
   }
   let root = appRoot(app)
   let window = launcher(root)
-  let stoppedVoice = stopVoice(root)
+  if sessionItem(root, "Stop Voice") != nil { stopVoice(root) }
   guard isWorking(root, window, draft: false),
     let button = sessionItem(root, "Stop Skydive") ?? window.flatMap(stopButton)
-  else {
-    if stoppedVoice { finish(["stop_pressed": true]) }
-    fail("no_active_task")
-  }
+  else { fail("no_active_task") }
   guard press(button) else { fail("stop_failed") }
   finish(["stop_pressed": true])
 }
@@ -351,142 +360,164 @@ if command == "clear" {
   finish(["cleared": ok])
 }
 
-// MARK: - Speaking a task
-
-func audio<T: BitwiseCopyable>(
-  _ device: AudioObjectID, _ selector: AudioObjectPropertySelector,
-  _ scope: AudioObjectPropertyScope, _ value: T
-) -> T? {
-  var address = AudioObjectPropertyAddress(
-    mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-  var result = value
-  var size = UInt32(MemoryLayout<T>.size)
-  guard AudioObjectHasProperty(device, &address),
-    AudioObjectGetPropertyData(device, &address, 0, nil, &size, &result) == noErr
-  else { return nil }
-  return result
-}
-
-/// Skydive hears the task through the microphone, so it has to come out of a speaker.
-func speakerProblem() -> String? {
-  let system = AudioObjectID(kAudioObjectSystemObject)
-  guard
-    let device = audio(
-      system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
-      AudioObjectID(0)), device != 0
-  else { return "no_speaker" }
-  let output = kAudioObjectPropertyScopeOutput
-  if audio(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1 { return "speaker_muted" }
-  if let volume = audio(
-    device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, output, Float32(0)),
-    volume < 0.25
-  {
-    return "speaker_too_quiet"
+/// How Skydive itself filed the task. Reads its local task store read-only and only ever reports
+/// on the task whose text is exactly `text`, never on anything else the user asked Skydive.
+if command == "record" {
+  guard let text = input["text"] as? String, !text.isEmpty else { fail("invalid_request") }
+  let since = input["since"] as? Double ?? 0
+  let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    "Library/Application Support/com.openai.sky.dive/Tasks")
+  let stores =
+    (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
+  for store in stores {
+    let path = store.appendingPathComponent("primary.sqlite3")
+    var db: OpaquePointer?
+    guard FileManager.default.isReadableFile(atPath: path.path),
+      sqlite3_open_v2(
+        path.absoluteString + "?mode=ro", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil)
+        == SQLITE_OK
+    else {
+      sqlite3_close(db)
+      continue
+    }
+    defer { sqlite3_close(db) }
+    sqlite3_busy_timeout(db, 300)
+    var query: OpaquePointer?
+    guard
+      sqlite3_prepare_v2(
+        db, "SELECT record FROM tasks ORDER BY id DESC LIMIT 20", -1, &query, nil) == SQLITE_OK
+    else { continue }
+    defer { sqlite3_finalize(query) }
+    while sqlite3_step(query) == SQLITE_ROW {
+      guard let bytes = sqlite3_column_blob(query, 0),
+        let task = try? JSONSerialization.jsonObject(
+          with: Data(bytes: bytes, count: Int(sqlite3_column_bytes(query, 0)))) as? Record,
+        task["request"] as? String == text, (task["created"] as? Double ?? 0) >= since,
+        let state = task["state"] as? String
+      else { continue }
+      var result: Record = ["found": true, "state": state]
+      if let reason = task["reason"] as? String { result["reason"] = reason }
+      finish(result)
+    }
   }
-  let headphones: UInt32 = 0x6864_706E  // 'hdpn'
-  let transport = audio(
-    device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0))
-  if audio(device, kAudioDevicePropertyDataSource, output, UInt32(0)) == headphones
-    || transport == kAudioDeviceTransportTypeBluetooth
-    || transport == kAudioDeviceTransportTypeBluetoothLE
-  {
-    return "headphones_connected"
-  }
-  return nil
+  finish(["found": false])
 }
 
-func speakingVoice(_ text: String) -> String {
-  if let chosen = environment["SKYDIVE_TANDEM_SAY_VOICE"], !chosen.isEmpty { return chosen }
-  func has(_ range: String) -> Bool { text.range(of: range, options: .regularExpression) != nil }
-  if has("[\\uAC00-\\uD7A3]") { return "Yuna" }
-  if has("[\\u3040-\\u30FF]") { return "Kyoko" }
-  if has("[\\u4E00-\\u9FFF]") { return "Tingting" }
-  return "Samantha"
-}
+// MARK: - Sending a task without a person
 
 var interrupted: sig_atomic_t = 0
 
-if command == "speak" {
-  guard let text = input["text"] as? String, !text.isEmpty, text.utf16.count <= 1000,
-    !text.contains("[["),  // [[...]] is a command to the speech synthesizer
+func key(_ code: CGKeyCode, _ text: String? = nil, to pid: pid_t) {
+  guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+    let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+  else { return }
+  for event in [down, up] {
+    event.flags = []  // ignore a modifier the user happens to hold
+    if let text {
+      let units = Array(text.utf16)
+      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+    }
+    event.postToPid(pid)
+    usleep(8000)
+  }
+}
+
+if command == "send" {
+  guard let text = input["text"] as? String, !text.isEmpty, text.utf16.count <= 4000,
+    text.rangeOfCharacter(from: .newlines) == nil,
     let target = input["pid"] as? Int32
   else { fail("invalid_request") }
-  guard installed else { fail("skydive_not_installed") }
-  guard let app = current() else { fail("skydive_not_running") }
-  let before = panelState(app)
-  if before["working"] as? Bool == true || before["voice"] as? Bool == true { fail("skydive_busy") }
-  if before["draft"] as? Bool == true { fail("existing_draft") }
-  if let problem = speakerProblem() { fail(problem) }
-  guard foreground() == target else { fail("target_not_foreground") }
+  guard installed, let appURL = location else { fail("skydive_not_installed") }
 
+  let launchedHere = current() == nil
+  if launchedHere {
+    let opener = Process()
+    opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    opener.arguments = ["-g", appURL.path]
+    do { try opener.run() } catch { fail("open_failed") }
+    opener.waitUntilExit()
+    guard wait(15, { current().map { get(appRoot($0), "AXMenuBar") != nil } ?? false }) else {
+      fail("open_failed")
+    }
+    pause(4)  // its panel opens late; acting sooner races it
+  }
+  guard let app = current() else { fail("open_failed") }
+  let pid = app.processIdentifier
+  let root = appRoot(app)
   signal(SIGTERM) { _ in interrupted = 1 }
   signal(SIGINT) { _ in interrupted = 1 }
-  let root = appRoot(app)
+
+  // Opening the app can start voice by itself. Only a Skydive we just launched is ours to quiet.
+  if launchedHere && sessionItem(root, "Stop Voice") != nil {
+    guard stopVoice(root) else { fail("voice_stuck") }
+    _ = wait(6) { !isWorking(root, launcher(root), draft: false) }
+  }
+  let before = panelState(app)
+  if before["draft"] as? Bool == true { fail("existing_draft") }
+  if before["working"] as? Bool == true || before["voice"] as? Bool == true { fail("skydive_busy") }
+  guard foreground() == target else { fail("target_not_foreground") }
+
+  // 1. Open the field through voice mode, then turn the microphone off again.
+  if launcher(root) != nil {
+    // After a task the menu offers "Stop Skydive and Hide Composer" for a few seconds. Wait for the
+    // plain item, which cannot end anything.
+    guard wait(7, { sessionItem(root, "Hide Composer") != nil }),
+      let hide = sessionItem(root, "Hide Composer"), press(hide),
+      wait(5, { launcher(root) == nil })
+    else { fail("panel_not_ready") }
+    pause(0.25)
+  }
   guard let start = sessionItem(root, "Start Voice"), press(start) else { fail("voice_unavailable") }
-  func abandon(_ code: String) -> Never {
-    stopVoice(root)
+  // While voice connects, the menu still says "Start Voice", so that does not mean it is off.
+  let connected = wait(15) { sessionItem(root, "Stop Voice") != nil }
+  let micOn = Date()
+  guard stopVoice(root) else { fail("voice_stuck") }
+  guard connected else { fail("voice_unavailable") }
+  let micMs = Int(Date().timeIntervalSince(micOn) * 1000)
+  if interrupted != 0 { fail("interrupted_before_return") }
+
+  // 2. Focus the field and check that it takes keys.
+  func field() -> AXUIElement? { launcher(root).flatMap { editor(root, $0) } }
+  func value() -> String? { field().flatMap { get($0, "AXValue") as? String } }
+  guard wait(6, { field() != nil }), let box = field(), let window = launcher(root) else {
+    fail("skydive_editor_unavailable")
+  }
+  guard value() == "" else { fail("existing_draft") }
+  AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
+  AXUIElementPerformAction(window, "AXRaise" as CFString)
+  AXUIElementSetAttributeValue(box, "AXFocused" as CFString, kCFBooleanTrue)
+  pause(0.3)
+  func giveUp(_ code: String) -> Never {
+    if let box = field() { AXUIElementSetAttributeValue(box, "AXValue" as CFString, "" as CFString) }
     fail(code)
   }
+  key(0, "a", to: pid)
+  guard wait(1.5, { value() == "a" }) else { giveUp("keys_not_accepted") }
+  key(51, to: pid)  // Delete
+  guard wait(1.5, { value() == "" }) else { giveUp("keys_not_accepted") }
 
-  // Speak only once Skydive says it is listening.
-  func listening() -> Bool {
-    guard let window = launcher(root) else { return false }
-    return walk(window) { string($0, "AXValue") == "Listening" } != nil
-  }
-  var ready = false
-  for _ in 0..<100 where !ready {
-    if interrupted != 0 { abandon("interrupted_before_speaking") }
-    ready = listening()
-    pause(0.1)
-  }
-  guard ready else { abandon("voice_unavailable") }
-  pause(0.6)
-  guard foreground() == target else { abandon("target_not_foreground") }
-
-  // The text goes in on stdin, so it is not visible in the process list.
-  let volume = min(max(Double(environment["SKYDIVE_TANDEM_SAY_VOLUME"] ?? "") ?? 0.6, 0.1), 1)
-  let speech = Process()
-  let pipe = Pipe()
-  speech.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-  speech.arguments = ["-v", speakingVoice(text), "-r", "175", "-f", "-"]
-  speech.standardInput = pipe
-  do { try speech.run() } catch { abandon("speech_failed") }
-  pipe.fileHandleForWriting.write("[[volm \(volume)]] \(text)".data(using: .utf8)!)
-  try? pipe.fileHandleForWriting.close()
-  let began = Date()
-  while speech.isRunning {
-    pause(0.1)
-    if interrupted != 0 {
-      speech.terminate()
-      abandon("interrupted_while_speaking")
-    }
-    // Skydive left voice mode before it heard everything.
-    if sessionItem(root, "Stop Voice") == nil {
-      speech.terminate()
-      abandon("voice_ended_early")
-    }
-  }
-  guard speech.terminationStatus == 0, Date().timeIntervalSince(began) > 0.5 else {
-    abandon("speech_failed")
-  }
-
-  // Close the microphone: Skydive should hear the task, not the room.
-  pause(0.3)
-  var muted = false
-  for _ in 0..<10 where !muted {
-    guard sessionItem(root, "Stop Voice") != nil else { muted = true; break }
-    if let window = launcher(root),
-      let mute = walk(window, { names($0).contains("Mute microphone") }), press(mute)
-    {
-      pause(0.2)
-      muted = launcher(root).map { w in
-        walk(w) { names($0).contains("Mute microphone") } == nil
-      } ?? false
+  // 3. Type the task, at most 20 UTF-16 units per event and never splitting a character.
+  var pieces: [String] = []
+  for character in text {
+    let next = String(character)
+    if let last = pieces.last, last.utf16.count + next.utf16.count <= 20 {
+      pieces[pieces.count - 1] = last + next
     } else {
-      pause(0.15)
+      pieces.append(next)
     }
   }
-  finish(["pid": app.processIdentifier, "delivery": "spoken", "mic_muted": muted])
+  for piece in pieces { piece == " " ? key(49, to: pid) : key(0, piece, to: pid) }
+
+  // 4. Press Return only when the field holds exactly this task and the microphone is off.
+  guard wait(4, { value() == text }) else { giveUp("text_mismatch") }
+  if sessionItem(root, "Stop Voice") != nil {
+    stopVoice(root)
+    giveUp("voice_active")
+  }
+  if interrupted != 0 { giveUp("interrupted_before_return") }
+  key(36, to: pid)
+  guard wait(3, { value() != text }) else { fail("return_unconfirmed") }
+  finish(["pid": pid, "delivery": "sent", "mic_ms": micMs])
 }
 
 guard command == "draft" else { fail("unknown_command") }

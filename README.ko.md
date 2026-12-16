@@ -28,20 +28,15 @@ Skydive는 진짜 화면을 조작합니다 (가장 빠른 모드에서 분당 3
 코딩 에이전트는 코드·로그·파일은 읽지만 시뮬레이터나 피그마를 클릭하지 못합니다.
 **Tandem은 둘을 잇고, 반복 루프에 필요한 부분을 붙였습니다:**
 
-| | 다른 브리지 | Skydive Tandem |
-|---|---|---|
-| Skydive에 작업 넘기기 | ✅ | ✅ |
-| 작업 큐와 job id (`run`, `result`, `cancel`, `jobs`) | ❌ | ✅ |
-| 끝났는지 감지 (작업 중 → 대기 → 안정) | 일부 | ✅ |
-| 시간 초과 시 실제로 Stop 누르기 | ❌ / 일부 | ✅ |
-| 성공 검증 (대상 창에서 기대 문구 찾기) | 일부 | ✅ |
-| 결과 스크린샷을 에이전트에 돌려주기 | ❌ | ✅ |
-| 보내기·삭제·결제·설정 전에 사람 승인 | ❌ | ✅ 클라이언트 안 또는 Mac 기본 대화상자 |
-| 비밀번호·인증 코드·카드 번호는 절대 입력 안 함 | ❌ | ✅ 정책으로 거부 |
-| Claude Code **와** Codex 동시 사용, 화면 하나 | ❌ | ✅ 프로세스 간 화면 잠금 |
-| 둘 다 한 줄 설치 | ❌ | ✅ |
-| 레시피 (폰 퍼징 QA, 피그마, 그림, 영상) | ❌ | ✅ |
-| 다른 비서 (Muse, ChatGPT Actions, Pickle 미니앱, 스크립트) | ❌ | ✅ 선택형 HTTP + OpenAPI |
+- **작업 큐**: 작업마다 번호가 있고(`run`, `result`, `cancel`, `jobs`), 시간을 넘기면 Stop을 누릅니다.
+- **끝났는지 압니다**: 완료, 중간에 멈춤, 답을 기다리는 중을 구분합니다.
+- **성공을 확인합니다**: 대상 창에서 기대한 글자를 찾고, 스크린샷도 돌려줄 수 있습니다.
+- **사람 승인**: 보내기·삭제·결제·설정 변경 전에 묻습니다. 비밀번호와 카드 번호는 거부합니다.
+- **Claude Code와 Codex 동시 사용**: 화면 하나를 번갈아 씁니다. 명령 하나로 둘 다 설치됩니다.
+- **레시피**: 폰 퍼징 QA, 피그마, 그림, 영상. 다른 비서용 HTTP + OpenAPI는 선택입니다.
+
+접근이 다른 좋은 프로젝트들도 있습니다: [skydive-cli](https://github.com/wangyuxinwhy/skydive-cli)(Skydive의 답변을 출력하는 명령줄 도구),
+[skydive-mcp](https://github.com/nullarch/skydive-mcp)(보고 버튼), [skydive-skill](https://github.com/Envious-Labs-LLC/skydive-skill)(Claude Code 스킬).
 
 ## 이렇게 돌아갑니다
 
@@ -95,6 +90,17 @@ node ~/.skydive-tandem/cli.js doctor
 ```
 
 전부 지우기: `node ~/.skydive-tandem/cli.js uninstall --purge`. Skydive와 ChatGPT는 건드리지 않습니다.
+
+## 작업이 시작되는 방식
+
+| 방식 | 동작 |
+|---|---|
+| `return` (기본) | 브리지가 Skydive에 할 일을 적습니다. **엔터는 직접 누릅니다.** |
+| `auto` | 저절로 시작됩니다. 켜기: `node ~/.skydive-tandem/cli.js start auto` 또는 `setup --auto` |
+
+쉬고 있는 Skydive 입력창은 프로그램이 보낸 키를 무시하지만, 음성 모드로 연 입력창은 받아들입니다. 그래서 `auto`는 음성을 켰다가
+바로 끄고, 꺼진 것을 확인한 뒤에만 글자를 넣습니다. **작업마다 마이크가 1초쯤 켜집니다.** 승인이 필요한 작업은 두 방식 모두
+사람을 기다립니다. Skydive가 업데이트되면 `auto`가 막힐 수 있지만 `return`은 계속 됩니다.
 
 ## 도구
 
@@ -150,14 +156,16 @@ node ~/.skydive-tandem/cli.js token                 # 접근 토큰
 
 - **비공식입니다.** Skydive에는 공개 API가 없습니다. macOS 손쉬운 사용으로 공식 UI를 조작하며 영어 라벨
   ("Skydive Launcher", "Instructions", "Stop Skydive", "Working")에 의존합니다. Skydive 업데이트로 깨질 수 있습니다.
-- macOS 전용 (Skydive가 macOS 전용). 서버·큐·정책·승인·HTTP API는 가짜 Skydive로 테스트됩니다 (`npm test`, 40개).
-  네이티브 도우미는 실제 Mac과 Skydive에서 끝까지 확인이 필요합니다.
+- macOS 전용 (Skydive가 macOS 전용). 서버·큐·정책·승인·HTTP API는 가짜 Skydive로 테스트됩니다 (`npm test`, 50개).
+  실제 앱은 macOS 26.6의 Skydive 26.1214에서 끝까지 확인했습니다.
 - Skydive가 일하는 동안 화면을 씁니다. 마우스는 놔두고, 개인 창은 숨기세요. Stop을 눌러도 이미 한 동작은 되돌려지지 않습니다.
 - Skydive 사용량은 ChatGPT 사용 한도에서 차감됩니다.
 
 ## 크레딧
 
 네이티브 도우미는 [1510207073/skydive-bridge](https://github.com/1510207073/skydive-bridge)와
-[gulbaki/skydive-mcp](https://github.com/gulbaki/skydive-mcp) (둘 다 MIT) 위에 만들었습니다. [NOTICE](NOTICE) 참고.
+[gulbaki/skydive-mcp](https://github.com/gulbaki/skydive-mcp) 위에 만들었습니다. 자동 시작 방법은
+[Envious-Labs-LLC/skydive-skill](https://github.com/Envious-Labs-LLC/skydive-skill)에서, 작업 기록 읽기는
+[wangyuxinwhy/skydive-cli](https://github.com/wangyuxinwhy/skydive-cli)에서 배웠습니다. 모두 MIT입니다. [NOTICE](NOTICE) 참고.
 
 Skydive, ChatGPT, Codex는 OpenAI 제품이고 Claude Code는 Anthropic 제품입니다. 이 프로젝트는 두 회사와 무관한 개인 프로젝트입니다. MIT 라이선스.

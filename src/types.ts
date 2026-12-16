@@ -42,20 +42,28 @@ export interface DraftResult {
   delivery: "awaiting_return";
 }
 
-export interface SpeakResult {
+export interface SendResult {
   /** Skydive's pid. */
   pid: number;
-  /** The task was said out loud to Skydive's voice mode. Skydive hangs up when it is done. */
-  delivery: "spoken";
-  /** The microphone was muted right after the task. */
-  micMuted: boolean;
+  /** The task was typed and Return was accepted, without a person. */
+  delivery: "sent";
+  /** How long the microphone was on while the field was being opened. */
+  micMs?: number;
+}
+
+/** How Skydive itself filed a task. */
+export interface TaskRecord {
+  /** "done" once the task is over. */
+  state: string;
+  /** "paused" when it ended before it was finished. */
+  reason?: string;
 }
 
 /**
- * How a task reaches Skydive. `return`: the bridge types it and a person presses Return.
- * `voice`: the bridge says it to Skydive's voice mode, hands-free.
+ * How a task starts. `return`: a person presses Return in Skydive. `auto`: the bridge sends it,
+ * which turns Skydive's voice mode (and the microphone) on for about a second.
  */
-export type InputMode = "return" | "voice";
+export type StartMode = "return" | "auto";
 
 export interface TargetQuery {
   /** Bundle id (com.apple.calculator) or app name (Calculator). */
@@ -74,9 +82,11 @@ export interface SkydiveDriver {
   draft(q: { text: string; targetPid: number }): Promise<DraftResult>;
   /** Remove a draft nobody sent. Only removes exactly this text. */
   clearDraft(q: { pid: number; text: string }): Promise<boolean>;
-  /** Say the task to Skydive's voice mode, then mute the microphone. */
-  speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult>;
-  /** Turn voice off and press Stop in Skydive. Resolves true when the press went through. */
+  /** Open Skydive's field through voice mode, turn voice off, type the task and press Return. */
+  send(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SendResult>;
+  /** Skydive's own record of exactly this task, or null when it cannot be read. */
+  record(q: { text: string; since: number }): Promise<TaskRecord | null>;
+  /** Press Stop in Skydive. Resolves true when the press went through. */
   stop(skydivePid: number): Promise<boolean>;
   /** Hide the composer when it was closed before the job. */
   hide(skydivePid: number): Promise<boolean>;

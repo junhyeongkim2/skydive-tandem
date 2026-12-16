@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { inputMode, setInputMode } from "./config.js";
+import { setStartMode, startMode } from "./config.js";
 import { paths } from "./paths.js";
 
 export const SERVER_NAME = "skydive";
@@ -98,7 +98,7 @@ export interface SetupFlags {
   codex: boolean;
   skills: boolean;
   force: boolean;
-  voice: boolean;
+  auto: boolean;
 }
 
 export async function setup(flags: SetupFlags): Promise<number> {
@@ -208,14 +208,14 @@ export async function setup(flags: SetupFlags): Promise<number> {
     console.log(manualConfig(node, cli));
   }
 
-  if (flags.voice && !flags.dryRun) setInputMode("voice");
+  if (flags.auto && !flags.dryRun) setStartMode("auto");
   console.log(c.bold("\nHow tasks start"));
-  if (flags.voice || inputMode() === "voice") {
-    console.log("  Voice: your Mac says each task to Skydive out loud, then mutes the microphone.");
-    console.log(`  Prefer to press Return yourself? ${c.cyan(`node ${cli} input return`)}`);
+  if (flags.auto || startMode() === "auto") {
+    console.log("  By themselves. Skydive's microphone turns on for about a second before each task.");
+    console.log(`  Prefer to press Return yourself? ${c.cyan(`node ${cli} start return`)}`);
   } else {
     console.log("  You press Return in Skydive to start each task.");
-    console.log(`  Hands-free instead: ${c.cyan(`node ${cli} input voice`)} (the Mac says tasks out loud and opens the microphone while it talks)`);
+    console.log(`  Hands-free instead: ${c.cyan(`node ${cli} start auto`)} (turns Skydive's microphone on for about a second before each task)`);
   }
 
   console.log(c.bold("\nLast step: permissions (once)"));

@@ -28,20 +28,16 @@ Skydive drives your real screen (up to 300 clicks a minute in its fastest mode),
 Coding agents can read code, logs and files, but cannot click through a simulator or Figma.
 **Tandem connects the two and adds the parts a loop needs:**
 
-| | Other bridges | Skydive Tandem |
-|---|---|---|
-| Hand a task to Skydive | ✅ | ✅ |
-| Job queue with ids (`run`, `result`, `cancel`, `jobs`) | ❌ | ✅ |
-| Knows when Skydive is done (working → idle → settled) | partial | ✅ |
-| Timeouts that actually press Stop | ❌ / partial | ✅ |
-| Verifies success (expected text in the target window) | partial | ✅ |
-| Screenshot of the result back to the agent | ❌ | ✅ |
-| Human approval before sending, deleting, paying, settings | ❌ | ✅ in your client or a native Mac dialog |
-| Never types passwords, codes or card numbers | ❌ | ✅ refused by policy |
-| Claude Code **and** Codex at the same time, one desktop | ❌ | ✅ cross-process desktop lock |
-| One-line install for both | ❌ | ✅ |
-| Ready-made recipes (phone fuzz QA, Figma, painting, video) | ❌ | ✅ |
-| Other assistants (Muse, ChatGPT Actions, Pickle mini apps, scripts) | ❌ | ✅ opt-in HTTP + OpenAPI |
+- **Job queue** with ids (`run`, `result`, `cancel`, `jobs`) and timeouts that press Stop.
+- **Knows when Skydive is done**, and tells finished, paused halfway and waiting-for-an-answer apart.
+- **Verifies success** by looking for expected text in the target window, and can send a screenshot back.
+- **Human approval** before anything that sends, deletes, pays or changes settings. Passwords and card numbers are refused.
+- **Claude Code and Codex at the same time** on one desktop, with a lock between them. One command installs both.
+- **Recipes** for phone fuzz QA, Figma, painting and video, plus opt-in HTTP + OpenAPI for other assistants.
+
+Other good bridges take different approaches: [skydive-cli](https://github.com/wangyuxinwhy/skydive-cli) (a command line that
+prints Skydive's reply), [skydive-mcp](https://github.com/nullarch/skydive-mcp) (report buttons) and
+[skydive-skill](https://github.com/Envious-Labs-LLC/skydive-skill) (a Claude Code skill).
 
 ## What it looks like
 
@@ -112,6 +108,18 @@ Claude Code: `claude mcp add -s user skydive -- "$(command -v node)" ~/.skydive-
 More clients (Claude Desktop, Cursor, Muse Code, Claude Duet, Muse, Pickle, ChatGPT): [docs/clients.md](docs/clients.md)
 </details>
 
+## How tasks start
+
+| Mode | What happens |
+|---|---|
+| `return` (default) | The bridge types the task into Skydive. **You press Return** to start it. |
+| `auto` | Tasks start by themselves. Turn it on with `node ~/.skydive-tandem/cli.js start auto`, or `setup --auto`. |
+
+An idle Skydive field ignores keys sent by programs, but takes them when it was opened through voice mode. So in `auto` the
+bridge starts voice, turns it off again, confirms that it is off, and only then types. **Your microphone is on for about a
+second before each task.** Tasks that need approval still wait for you in both modes. A Skydive update could end this
+behavior; `return` keeps working.
+
 ## Tools
 
 | Tool | What it does |
@@ -133,13 +141,14 @@ Every result carries a `state`, `verified`, the evidence, and a plain `next` hin
   "app": "Simulator",
   "elapsed_ms": 6214,
   "approval": { "required": false, "status": "not_needed" },
-  "evidence": { "delivery": "draft_cleared", "working_seen": true, "working_ms": 4380, "settled_ms": 1510,
+  "evidence": { "delivery": "sent", "skydive_record": "done", "working_seen": true, "working_ms": 4380, "settled_ms": 1510,
                 "expected_text": "Name is too long", "expected_text_found": true },
   "next": "Done and verified. Continue with your next step."
 }
 ```
 
-States: `queued → awaiting_approval → waiting_for_desktop → submitting → running → verifying`, ending in
+States: `queued → awaiting_approval → waiting_for_desktop → submitting → awaiting_return → running → verifying`
+(no `awaiting_return` in `auto` mode), ending in
 `completed` · `failed` · `timeout` · `cancelled` · `uncertain` · `rejected`.
 `uncertain` means the bridge cannot prove Skydive got the task, so the agent is told to look before retrying.
 
@@ -178,8 +187,8 @@ node ~/.skydive-tandem/cli.js token                 # the bearer token
 - Every job is logged to `~/.skydive-tandem/jobs.jsonl` on your Mac.
 
 Knobs: `SKYDIVE_TANDEM_APPROVAL=always|risky|never` (stdio, default `risky`), `SKYDIVE_TANDEM_HTTP_APPROVAL` (default `always`),
-`SKYDIVE_TANDEM_TRUSTED_APPS=com.apple.iphonesimulator` (skip approval for risky words in a sandbox like the Simulator),
-`SKYDIVE_TANDEM_SCREENSHOT=1`, `SKYDIVE_TANDEM_TIMEOUT`, `SKYDIVE_TANDEM_MAX_WAIT`, `SKYDIVE_TANDEM_SETTLE_MS`, `SKYDIVE_TANDEM_INPUT=type`.
+`SKYDIVE_TANDEM_TRUSTED_APPS=com.apple.dt.Devices` (skip approval for risky words in a sandbox like the Simulator),
+`SKYDIVE_TANDEM_SCREENSHOT=1`, `SKYDIVE_TANDEM_TIMEOUT`, `SKYDIVE_TANDEM_MAX_WAIT`, `SKYDIVE_TANDEM_SETTLE_MS`, `SKYDIVE_TANDEM_START=return|auto`.
 
 ## How it works
 
@@ -191,13 +200,14 @@ Claude Code / Codex / any client
         │  JSON over stdin/stdout
         ▼
    skydive-ax (Swift, macOS Accessibility)
-        │  reads the Skydive panel state · types into its field · presses Return / Stop
+        │  reads the Skydive panel state · types into its field · presses Stop
         ▼
    OpenAI Skydive  ──►  your apps on screen
 ```
 
-Completion detection: the bridge polls the Skydive panel (Working indicator, enabled Stop button), requires it to have
-been working at least once, then waits for it to stay idle for a settle period (1.5 s by default). Verification looks for
+Completion detection: the bridge polls Skydive's Session menu (Stop Skydive is enabled while it works), requires it to have
+been working at least once, waits for it to stay idle for a settle period (1.5 s by default), then checks how Skydive filed
+that task in its local task store (read-only, and only the task with exactly this text). Verification looks for
 `expected_text` in the target app's front window through Accessibility (secure fields are never read).
 More: [docs/architecture.md](docs/architecture.md).
 
@@ -206,7 +216,7 @@ More: [docs/architecture.md](docs/architecture.md).
 - **Unofficial.** Skydive has no public API. This drives its official UI through macOS Accessibility and depends on its
   English labels ("Skydive Launcher", "Instructions", "Stop Skydive", "Working"). A Skydive update can break it.
 - macOS only (Skydive is macOS only). The server, queue, policy, approval and HTTP API are tested on Linux and macOS
-  with a simulated Skydive (`npm test`, 40 tests). The native helper needs a real Mac with Skydive to test end to end.
+  with a simulated Skydive (`npm test`, 50 tests). Checked end to end with Skydive 26.1214 on macOS 26.6.
 - Skydive uses your screen while it works: leave the mouse alone, hide private windows. Stopping does not undo actions already taken.
 - Skydive usage counts against your ChatGPT allowance.
 
@@ -214,7 +224,7 @@ More: [docs/architecture.md](docs/architecture.md).
 
 ```bash
 npm install
-npm test            # 40 tests, simulated Skydive
+npm test            # 50 tests, simulated Skydive
 npm run build       # bundles dist/cli.js (committed so `npx github:` works without a build)
 npm run demo        # the mock demo
 ```
@@ -222,8 +232,9 @@ npm run demo        # the mock demo
 ## Credits
 
 The native helper builds on [1510207073/skydive-bridge](https://github.com/1510207073/skydive-bridge) and
-[gulbaki/skydive-mcp](https://github.com/gulbaki/skydive-mcp), both MIT. Thank you for mapping Skydive's accessibility tree
-first. See [NOTICE](NOTICE).
+[gulbaki/skydive-mcp](https://github.com/gulbaki/skydive-mcp). Automatic start comes from
+[Envious-Labs-LLC/skydive-skill](https://github.com/Envious-Labs-LLC/skydive-skill), and reading Skydive's task store from
+[wangyuxinwhy/skydive-cli](https://github.com/wangyuxinwhy/skydive-cli). All MIT. Thank you. See [NOTICE](NOTICE).
 
 Skydive, ChatGPT and Codex are OpenAI products. Claude Code is an Anthropic product. This project is independent and not
 affiliated with either company. MIT License.

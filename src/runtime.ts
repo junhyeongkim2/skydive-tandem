@@ -5,7 +5,7 @@ import { DesktopLock } from "./lock.js";
 import { MacDriver } from "./driver/mac.js";
 import { MockDriver, type MockOutcome } from "./driver/mock.js";
 import { paths } from "./paths.js";
-import { inputMode } from "./config.js";
+import { startMode } from "./config.js";
 import { approvalModeFrom } from "./policy.js";
 import type { ServerConfig } from "./server.js";
 import type { SkydiveDriver } from "./types.js";
@@ -30,7 +30,7 @@ export function makeEngine(driver: SkydiveDriver = makeDriver()): Engine {
     driver,
     lock: new DesktopLock(paths.lock),
     approver: macDialogApprover,
-    input: inputMode,
+    start: startMode,
     settleMs: num(process.env.SKYDIVE_TANDEM_SETTLE_MS, 1500),
     returnWaitMs: num(process.env.SKYDIVE_TANDEM_RETURN_WAIT_MS, 10 * 60_000),
     startGraceMs: num(process.env.SKYDIVE_TANDEM_START_GRACE_MS, 10_000),

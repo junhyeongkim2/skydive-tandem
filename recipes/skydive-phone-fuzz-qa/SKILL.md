@@ -12,7 +12,9 @@ You write the attacks and read the evidence. Skydive plays the very impatient us
 - iOS: pick a simulator that exists (`xcrun simctl list devices available`), boot it, then build and
   install (`xcodebuild … -destination 'platform=iOS Simulator,id=<UDID>'`,
   then `xcrun simctl install booted <App.app>` and `xcrun simctl launch booted <bundle id>`).
-  Target app for Skydive: `com.apple.iphonesimulator`.
+  Open the window and take the target from `skydive_apps`: Xcode 27 shows simulators in **Device Hub**
+  (`com.apple.dt.Devices`, `open /Applications/Xcode.app/Contents/Applications/DeviceHub.app`), older
+  Xcode in **Simulator** (`com.apple.iphonesimulator`, `open -a Simulator`).
 - Android: `emulator -avd <name> &`, `adb install -r app.apk`, `adb shell monkey -p <pkg> 1` to launch.
   Target for Skydive: the emulator window's app name from `skydive_apps` (often `qemu-system-aarch64`
   or `Android Emulator`).
@@ -43,7 +45,7 @@ One attack per `skydive_run`, `screenshot: true`, a short `timeout_seconds` (60)
 Example:
 ```
 skydive_run {
-  "app": "com.apple.iphonesimulator",
+  "app": "com.apple.dt.Devices",
   "task": "In the Simulator, on the Sign up screen, paste a 300-character name with emoji into Name, tap Create account twice quickly, then stop.",
   "expected_text": "Name is too long",
   "screenshot": true,
@@ -52,6 +54,7 @@ skydive_run {
 ```
 
 After every job:
+0. `verified: false` can be the bug itself: a crashed app shows no message. Look before you retry.
 1. Check the logs you are capturing for crashes, exceptions, ANRs, red-box errors.
 2. Check the app is still alive (`xcrun simctl spawn booted launchctl list | grep <bundle>` / `adb shell pidof <pkg>`).
 3. Save the screenshot under `qa/` with the attack name.

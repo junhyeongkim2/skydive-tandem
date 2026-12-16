@@ -10,7 +10,9 @@ cannot read your files, logs or code. You can. Alternate:
 
 1. **Prepare with your own tools.** Build, generate assets, start the app, open the right file.
    Anything a CLI, API or file edit can do, do it yourself. It is faster and verifiable.
-2. **Check the desktop.** `skydive_status` must say `ready: true`. `skydive_apps` lists open apps;
+2. **Check the desktop.** `skydive_status` must say `ready: true`. Its `start_mode` tells you who starts a task: `auto`
+   means it starts by itself; `return` means the user presses Return in Skydive, so ask them when a job is
+   `awaiting_return`, and keep the number of tasks low. `skydive_apps` lists open apps;
    open the target with `open -a "<App>"` if needed.
 3. **Hand over one small step.** `skydive_run` with:
    - `task`: one concrete action in plain words, naming the on-screen things to touch.

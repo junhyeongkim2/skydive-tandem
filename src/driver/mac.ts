@@ -12,10 +12,11 @@ import {
   type AppInfo,
   type DraftResult,
   type SkydiveDriver,
+  type SendResult,
   type SkydiveState,
-  type SpeakResult,
   type TargetInfo,
   type TargetQuery,
+  type TaskRecord,
 } from "../types.js";
 
 const run = promisify(execFile);
@@ -29,7 +30,7 @@ function helper(command: string, input: object, timeoutMs: number, signal?: Abor
     const child = spawn(bin, [command], { stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let settled = false;
-    // SIGTERM lets the helper stop speaking and turn the microphone off before it exits.
+    // SIGTERM lets the helper turn the microphone off and take its text back before it exits.
     const onAbort = () => child.kill("SIGTERM");
     signal?.addEventListener("abort", onAbort, { once: true });
     child.on("close", () => signal?.removeEventListener("abort", onAbort));
@@ -92,11 +93,19 @@ export class MacDriver implements SkydiveDriver {
     }
   }
 
-  async speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult> {
-    // Connecting takes up to 10 s; speech runs at roughly 12 characters a second.
-    const timeout = 30_000 + q.text.length * 200;
-    const r = await helper("speak", { text: q.text, pid: q.targetPid }, timeout, q.signal);
-    return { pid: r.pid as number, delivery: "spoken", micMuted: r.mic_muted === true };
+  async send(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SendResult> {
+    // Launching Skydive and connecting voice can take 15 s each.
+    const r = await helper("send", { text: q.text, pid: q.targetPid }, 70_000, q.signal);
+    return { pid: r.pid as number, delivery: "sent", micMs: r.mic_ms as number };
+  }
+
+  async record(q: { text: string; since: number }): Promise<TaskRecord | null> {
+    try {
+      const r = await helper("record", { text: q.text, since: q.since / 1000 }, 3000);
+      return r.found === true ? { state: String(r.state), reason: r.reason as string | undefined } : null;
+    } catch {
+      return null;
+    }
   }
 
   async stop(pid: number): Promise<boolean> {

@@ -10,7 +10,7 @@ import { Engine, TERMINAL, view, type JobState } from "./engine.js";
 import { DesktopLock } from "./lock.js";
 import { MockDriver } from "./driver/mock.js";
 import { MacDriver } from "./driver/mac.js";
-import { inputMode } from "./config.js";
+import { startMode } from "./config.js";
 import { paths } from "./paths.js";
 import { color as c } from "./setup.js";
 import { join } from "node:path";
@@ -24,7 +24,6 @@ const icon: Partial<Record<JobState, string>> = {
   waiting_for_desktop: "⏳",
   submitting: "⌨️ ",
   awaiting_return: "⏎ ",
-  speaking: "🗣️ ",
   running: "🪂",
   verifying: "🔍",
   completed: "✅",
@@ -116,7 +115,7 @@ export async function demo(flags: { mock: boolean }): Promise<number> {
   }
   spawnSync("/usr/bin/open", ["-a", "Calculator"]);
   await sleep(1500);
-  const engine = new Engine({ driver: new MacDriver(), input: inputMode, lock: new DesktopLock(paths.lock), journal: paths.journal });
+  const engine = new Engine({ driver: new MacDriver(), start: startMode, lock: new DesktopLock(paths.lock), journal: paths.journal });
   return runSteps(engine, [
     {
       brain: "Your agent wants a number it cannot compute itself (pretend).",

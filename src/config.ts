@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tandemHome } from "./paths.js";
-import type { InputMode } from "./types.js";
+import type { StartMode } from "./types.js";
 
 const file = () => join(tandemHome(), "config.json");
 
@@ -15,12 +15,12 @@ function read(): Record<string, unknown> {
   }
 }
 
-/** "return" unless the user chose voice: voice opens the microphone, so it is never a default. */
-export function inputMode(): InputMode {
-  return (process.env.SKYDIVE_TANDEM_INPUT ?? read().input) === "voice" ? "voice" : "return";
+/** "return" unless the user chose auto: auto starts tasks on its own and briefly opens the microphone. */
+export function startMode(): StartMode {
+  return (process.env.SKYDIVE_TANDEM_START ?? read().start) === "auto" ? "auto" : "return";
 }
 
-export function setInputMode(mode: InputMode): void {
+export function setStartMode(start: StartMode): void {
   mkdirSync(tandemHome(), { recursive: true, mode: 0o700 });
-  writeFileSync(file(), JSON.stringify({ ...read(), input: mode }, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(file(), JSON.stringify({ ...read(), start }, null, 2) + "\n", { mode: 0o600 });
 }
