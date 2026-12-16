@@ -220,7 +220,7 @@ More: [docs/architecture.md](docs/architecture.md).
 - **Unofficial.** Skydive has no public API. This drives its official UI through macOS Accessibility and depends on its
   English labels ("Skydive Launcher", "Instructions", "Stop Skydive", "Working"). A Skydive update can break it.
 - macOS only (Skydive is macOS only). The server, queue, policy, approval and HTTP API are tested on Linux and macOS
-  with a simulated Skydive (`npm test`, 58 tests). Checked end to end with Skydive 26.1214 on macOS 26.6.
+  with a simulated Skydive (`npm test`, 59 tests). Checked end to end with Skydive 26.1214 on macOS 26.6.
 - Skydive uses your screen while it works: leave the mouse alone, hide private windows. Stopping does not undo actions already taken.
 - Skydive usage counts against your ChatGPT allowance.
 
@@ -228,7 +228,7 @@ More: [docs/architecture.md](docs/architecture.md).
 
 ```bash
 npm install
-npm test            # 58 tests, simulated Skydive
+npm test            # 59 tests, simulated Skydive
 npm run build       # bundles dist/cli.js (committed so `npx github:` works without a build)
 npm run demo        # the mock demo
 ```

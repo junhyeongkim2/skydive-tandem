@@ -31057,6 +31057,12 @@ var Engine = class {
     this.aborts.get(id)?.abort();
     return true;
   }
+  /** Cancel everything and give Skydive a moment to stop. */
+  async shutdown(ms = 8e3) {
+    const open2 = [...this.jobs.values()].filter((j) => !TERMINAL.has(j.state)).map((j) => j.id);
+    for (const id of open2.reverse()) this.cancel(id);
+    await Promise.all(open2.map((id) => this.waitFor(id, ms)));
+  }
   /** Resolve when the job ends or after `ms`, whichever is first. */
   async waitFor(id, ms) {
     const job = this.jobs.get(id);
@@ -40746,7 +40752,11 @@ async function serve() {
   }
   const mcp = createMcpServer(engine, makeConfig("stdio"));
   await mcp.connect(new StdioServerTransport());
-  return new Promise(() => void 0);
+  return new Promise((resolve2) => {
+    const leave = () => void engine.shutdown().then(() => resolve2(0));
+    for (const event of ["end", "close"]) process.stdin.once(event, leave);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, leave);
+  });
 }
 async function doctor() {
   const line = (ok, label, hint = "") => console.log(`  ${ok === null ? c.yellow("\u2022") : ok ? c.green("\u2713") : c.red("\u2717")} ${label}${hint ? c.dim("  " + hint) : ""}`);

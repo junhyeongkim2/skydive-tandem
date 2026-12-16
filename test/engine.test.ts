@@ -200,3 +200,15 @@ test("a job excused as a simulator does not run once the window shows a real pho
   assert.equal(done?.error, "simulator_changed");
   assert.equal(driver.submitted.length, 0);
 });
+
+test("shutdown stops the running task and drops the queue", async () => {
+  const { engine, driver } = setup({ outcome: "stall" });
+  const a = engine.submit(spec({ timeoutSeconds: 30 }));
+  const b = engine.submit(spec({ task: "second", timeoutSeconds: 30 }));
+  await new Promise((r) => setTimeout(r, 200));
+  await engine.shutdown();
+  assert.equal(engine.get(a.id)?.state, "cancelled");
+  assert.equal(engine.get(b.id)?.state, "cancelled");
+  assert.equal(driver.stops, 1);
+  assert.equal(driver.submitted.length, 1);
+});

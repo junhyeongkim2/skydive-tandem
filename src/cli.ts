@@ -65,7 +65,12 @@ async function serve(): Promise<number> {
   }
   const mcp = createMcpServer(engine, makeConfig("stdio"));
   await mcp.connect(new StdioServerTransport());
-  return new Promise<number>(() => undefined); // run until the client closes stdin / Ctrl-C
+  // Run until the client leaves. Nobody would watch a job after that, so stop Skydive first.
+  return new Promise<number>((resolve) => {
+    const leave = () => void engine.shutdown().then(() => resolve(0));
+    for (const event of ["end", "close"] as const) process.stdin.once(event, leave);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, leave);
+  });
 }
 
 async function doctor(): Promise<number> {

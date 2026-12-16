@@ -287,9 +287,13 @@ if command == "target" {
     fail("invalid_target")
   }
   let wanted = query.lowercased()
+  // Agents use English names. On a Korean Mac, Calculator's localized name is "계산기".
+  func names(_ app: NSRunningApplication) -> [String] {
+    [app.bundleIdentifier, app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent]
+      .compactMap { $0?.lowercased() }
+  }
   let apps = NSWorkspace.shared.runningApplications.filter {
-    $0.activationPolicy == .regular && $0.bundleIdentifier != bundleID
-      && ($0.bundleIdentifier?.lowercased() == wanted || $0.localizedName?.lowercased() == wanted)
+    $0.activationPolicy == .regular && $0.bundleIdentifier != bundleID && names($0).contains(wanted)
   }
   guard apps.count == 1, let app = apps.first else { fail("open_one_target_app_first") }
   if let pid = input["pid"] as? Int32, pid != app.processIdentifier { fail("target_changed") }

@@ -222,6 +222,13 @@ export class Engine {
     return true;
   }
 
+  /** Cancel everything and give Skydive a moment to stop. */
+  async shutdown(ms = 8000): Promise<void> {
+    const open = [...this.jobs.values()].filter((j) => !TERMINAL.has(j.state)).map((j) => j.id);
+    for (const id of open.reverse()) this.cancel(id);
+    await Promise.all(open.map((id) => this.waitFor(id, ms)));
+  }
+
   /** Resolve when the job ends or after `ms`, whichever is first. */
   async waitFor(id: string, ms: number): Promise<Job | undefined> {
     const job = this.jobs.get(id);

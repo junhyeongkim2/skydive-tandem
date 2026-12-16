@@ -159,7 +159,7 @@ node ~/.skydive-tandem/cli.js token                 # 접근 토큰
 
 - **비공식입니다.** Skydive에는 공개 API가 없습니다. macOS 손쉬운 사용으로 공식 UI를 조작하며 영어 라벨
   ("Skydive Launcher", "Instructions", "Stop Skydive", "Working")에 의존합니다. Skydive 업데이트로 깨질 수 있습니다.
-- macOS 전용 (Skydive가 macOS 전용). 서버·큐·정책·승인·HTTP API는 가짜 Skydive로 테스트됩니다 (`npm test`, 58개).
+- macOS 전용 (Skydive가 macOS 전용). 서버·큐·정책·승인·HTTP API는 가짜 Skydive로 테스트됩니다 (`npm test`, 59개).
   실제 앱은 macOS 26.6의 Skydive 26.1214에서 끝까지 확인했습니다.
 - Skydive가 일하는 동안 화면을 씁니다. 마우스는 놔두고, 개인 창은 숨기세요. Stop을 눌러도 이미 한 동작은 되돌려지지 않습니다.
 - Skydive 사용량은 ChatGPT 사용 한도에서 차감됩니다.
