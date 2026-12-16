@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { codexCommand, stableNode } from "../src/setup.js";
+import { codexCommand, markAsModule, stableNode } from "../src/setup.js";
 
 const dir = () => realpathSync(mkdtempSync(join(tmpdir(), "skt-setup-")));
 
@@ -39,4 +39,16 @@ test("Codex is found inside the ChatGPT app when it is not on PATH", () => {
   } finally {
     process.env.PATH = path;
   }
+});
+
+test("setup keeps a package.json that is already there", () => {
+  const file = join(dir(), "package.json");
+  markAsModule(file);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).type, "module");
+  writeFileSync(file, '{"name":"mine","type":"module"}');
+  markAsModule(file);
+  assert.equal(readFileSync(file, "utf8"), '{"name":"mine","type":"module"}');
+  writeFileSync(file, '{"name":"mine"}');
+  markAsModule(file);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { name: "mine", type: "module" });
 });

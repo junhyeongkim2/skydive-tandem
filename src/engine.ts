@@ -142,6 +142,11 @@ export interface EngineOptions {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The helper died or hung. That says nothing about Skydive, which may well be working. */
+const BLIND: ReadonlySet<string> = new Set(["helper_timeout", "helper_failed"]);
+const isBlind = (err: unknown) => err instanceof DriverError && BLIND.has(err.code);
+const LOOKS = 5;
+
 class Fail extends Error {
   constructor(
     public readonly state: JobState,
@@ -294,6 +299,8 @@ export class Engine {
     let wasOpen = true;
     // The job is finished only after cleanup, so a waiter never sees a result without its screenshot.
     let outcome: [JobState, string?, string?] = ["failed", "internal_error"];
+    /** From here on Skydive may hold the task, so a blind moment is not a plain failure. */
+    let handing = false;
     job.startedAt = Date.now();
     try {
       // 1. Human approval, when it was not already given through the MCP client.
@@ -326,7 +333,7 @@ export class Engine {
       locked = true;
 
       // 3. Preflight: permissions, idle panel, target app.
-      const st = await driver.status();
+      const st = await this.look();
       if (!st.trusted) throw new Fail("failed", "accessibility_required");
       if (!st.installed) throw new Fail("failed", "skydive_not_installed");
       if (st.working || st.voice) throw new Fail("failed", "skydive_busy", "Skydive is already working on something.");
@@ -343,8 +350,9 @@ export class Engine {
       job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved", job.simulated);
       this.record(job, "submitting");
       const handedOver = Date.now();
+      handing = true;
       if (this.opts.start() === "auto") {
-        const sent = await this.send(job, target.pid, st.pid, signal);
+        const sent = await this.send(job, target.pid, signal);
         skydivePid = sent.pid;
         job.evidence.micMs = sent.micMs;
       } else {
@@ -368,7 +376,8 @@ export class Engine {
           let found = false;
           for (let i = 0; i < 6 && !found; i++) {
             if (i) await sleep(400);
-            found = (await driver.target({ app: job.app, pid: target.pid, expected: job.expectedText })).match === true;
+            // The window may be gone or unreadable by now. The task itself is over either way.
+            found = await driver.target({ app: job.app, pid: target.pid, expected: job.expectedText }).then((t) => t.match === true, () => false);
           }
           job.evidence.expectedTextFound = found;
           job.verified = found;
@@ -377,7 +386,13 @@ export class Engine {
       }
     } catch (err) {
       if (err instanceof Fail) outcome = [err.state, err.code, err.warning];
-      else if (err instanceof DriverError) outcome = ["failed", err.code];
+      else if (handing && isBlind(err)) {
+        const { ran, left } = await this.tidy(job);
+        outcome =
+          ran || job.submittedAt
+            ? ["uncertain", (err as DriverError).code, left ?? "The bridge lost sight of Skydive and stopped it. Part of the task may be done."]
+            : ["failed", (err as DriverError).code, left];
+      } else if (err instanceof DriverError) outcome = ["failed", err.code];
       else outcome = ["failed", "internal_error", String((err as Error)?.message ?? err)];
     } finally {
       if (job.screenshot && job.submittedAt && this.opts.shotsDir) {
@@ -397,6 +412,80 @@ export class Engine {
     }
   }
 
+  /** Skydive's state. One helper that hangs or dies is tried again before it counts. */
+  private async look() {
+    for (let i = 1; ; i++) {
+      try {
+        return await this.opts.driver.status();
+      } catch (err) {
+        if (!isBlind(err) || i >= LOOKS) throw err;
+        await sleep(this.opts.pollMs);
+      }
+    }
+  }
+
+  /**
+   * After the helper died halfway through handing over a task: microphone off, Skydive stopped, our text
+   * out of its field. Keeps watching for a while, because voice mode or the task may only start now.
+   * `ran` says whether Skydive was seen working, `left` what a person still has to look at.
+   */
+  private async tidy(job: Job, stopFirst = false): Promise<{ ran: boolean; left?: string }> {
+    const { driver, pollMs, settleMs, startGraceMs } = this.opts;
+    const end = Date.now() + 4 * settleMs + startGraceMs;
+    let ran = false;
+    let stop = stopFirst;
+    let cleared = false;
+    let quietSince: number | null = null;
+    for (;;) {
+      const s = await this.look().catch(() => null);
+      if (!s) return { ran, left: "The bridge lost sight of Skydive. Check that it is idle, its microphone is off and its field is empty." };
+      const busy = s.voice || s.working || s.draft;
+      if (s.working) ran = true;
+      if (s.pid !== undefined && (stop || s.voice || s.working)) {
+        stop = false;
+        await driver.stop(s.pid);
+      } else if (s.pid !== undefined && s.draft) {
+        cleared = await driver.clearDraft({ pid: s.pid, text: job.prompt! });
+        const now = cleared ? s : await this.look().catch(() => null);
+        if (!cleared && (!now || now.draft)) return { ran, left: "There is still text in the Skydive field. Clear it there." };
+      }
+      if (busy) {
+        quietSince = null;
+        if (Date.now() > end)
+          return {
+            ran,
+            left: s.voice
+              ? "Skydive's microphone may still be on. Choose Session > Stop Voice in Skydive."
+              : s.working
+                ? "Skydive may still be running. Press Stop in Skydive."
+                : "There is still text in the Skydive field. Clear it there.",
+          };
+      } else {
+        // The text left the field and nothing happened yet: the task may have been sent and start late.
+        const sure = ran || cleared || job.evidence.workingSeen;
+        quietSince ??= Date.now();
+        if (Date.now() - quietSince >= (sure ? settleMs : startGraceMs)) return { ran };
+      }
+      await sleep(pollMs);
+    }
+  }
+
+  /**
+   * Stop Skydive, also when the task only starts or resumes within `graceMs`.
+   * Resolves undefined when there was nothing to stop, false when Stop did not take.
+   */
+  private async halt(pid: number, graceMs: number): Promise<boolean | undefined> {
+    const end = Date.now() + graceMs;
+    for (let tries = 0; ; ) {
+      const s = await this.look();
+      if (s.working) {
+        if (await this.stopAndConfirm(pid)) return true;
+        if (++tries >= 3) return false;
+      } else if (Date.now() >= end) return tries ? true : undefined;
+      await sleep(this.opts.pollMs);
+    }
+  }
+
   private async stopAndConfirm(pid: number): Promise<boolean> {
     const { driver } = this.opts;
     if (!(await driver.stop(pid))) return false;
@@ -411,7 +500,7 @@ export class Engine {
   }
 
   /** Send the task without a person. A send that may have gone through is never called failed. */
-  private async send(job: Job, targetPid: number, skydivePid: number | undefined, signal: AbortSignal) {
+  private async send(job: Job, targetPid: number, signal: AbortSignal) {
     const { driver } = this.opts;
     try {
       return await driver.send({ text: job.prompt!, targetPid, signal });
@@ -419,9 +508,9 @@ export class Engine {
       const code = err instanceof DriverError ? err.code : "send_failed";
       if (code === "interrupted_before_return") throw new Fail("cancelled", "cancelled_before_start");
       if (["return_unconfirmed", "helper_timeout", "helper_failed", "send_failed"].includes(code)) {
-        // Also turns voice mode off, should the helper have died with the microphone on.
-        if (skydivePid !== undefined) await driver.stop(skydivePid);
-        throw new Fail("uncertain", code, "Skydive may have received the task.");
+        // The helper may have died with the microphone on, also in a Skydive it had just opened.
+        const { left } = await this.tidy(job, true);
+        throw new Fail("uncertain", code, ["Skydive may have received the task.", left].filter(Boolean).join(" "));
       }
       throw err;
     }
@@ -432,8 +521,11 @@ export class Engine {
     const { driver, pollMs, returnWaitMs } = this.opts;
     const deadline = Date.now() + returnWaitMs;
     for (;;) {
-      const s = await driver.status();
-      if (s.pid !== undefined && s.pid !== pid) throw new Fail("failed", "session_changed", "Skydive restarted before the task was sent.");
+      const s = await this.look();
+      if (s.pid !== undefined && s.pid !== pid) {
+        const { left } = await this.tidy(job);
+        throw new Fail("failed", "session_changed", ["Skydive restarted before the task was sent.", left].filter(Boolean).join(" "));
+      }
       if (s.working || (s.open && s.editor !== false && !s.draft)) return;
       if (signal.aborted || Date.now() >= deadline) {
         const cleared = await driver.clearDraft({ pid, text: job.prompt! });
@@ -453,7 +545,7 @@ export class Engine {
     let workingFrom: number | null = null;
 
     for (;;) {
-      const s = await driver.status();
+      const s = await this.look();
       const now = Date.now();
       if (s.pid !== undefined && s.pid !== pid) throw new Fail("failed", "session_changed", "Skydive restarted during the task.");
       if (s.voice) throw new Fail("failed", "manual_takeover", "Someone started talking to Skydive.");
@@ -472,10 +564,13 @@ export class Engine {
       }
 
       if (signal.aborted || now >= deadline) {
-        job.stopped = s.working ? await this.stopAndConfirm(pid) : false;
-        const warn = s.working && !job.stopped ? "Skydive may still be running. Press Stop in Skydive." : undefined;
-        if (signal.aborted) throw new Fail("cancelled", s.working ? "cancelled_while_running" : "cancelled", warn);
-        throw new Fail("timeout", "timeout", warn ?? (s.working ? undefined : "Skydive never went idle in a way the bridge could confirm."));
+        // Not working right now is not the same as over: a task that was just sent starts a moment later.
+        const grace = job.evidence.workingSeen ? settleMs - (idleSince ? now - idleSince : 0) : startGraceMs - (now - submittedAt);
+        const stopped = await this.halt(pid, grace);
+        job.stopped = stopped === true;
+        const warn = stopped === false ? "Skydive may still be running. Press Stop in Skydive." : undefined;
+        if (signal.aborted) throw new Fail("cancelled", stopped === undefined ? "cancelled" : "cancelled_while_running", warn);
+        throw new Fail("timeout", "timeout", warn ?? (stopped === undefined ? "Skydive never went idle in a way the bridge could confirm." : undefined));
       }
 
       const unseen = !job.evidence.workingSeen && now - submittedAt >= startGraceMs;
@@ -490,7 +585,7 @@ export class Engine {
           return;
         }
         if (rec && idleSince !== null && now - idleSince >= this.opts.openTaskMs)
-          throw new Fail("uncertain", "skydive_waiting", "Skydive is idle but has not finished. It may be asking something.");
+          throw new Fail("uncertain", "skydive_waiting", `Skydive is idle but has not finished (its record says "${rec.state}"). It may be asking something.`);
       }
 
       if (unseen && !job.evidence.skydiveRecord) {
@@ -572,6 +667,8 @@ export function nextStep(job: Job): string {
         ? "Nobody pressed Return in Skydive, so nothing ran. Ask the user whether they are at the Mac before retrying."
         : "Cancelled.";
     case "rejected":
+      if (job.approval.via?.endsWith("_failed"))
+        return "Nobody answered the approval question, so nothing ran. Ask the user whether they want this task, then run it again.";
       return job.error === "approval_declined"
         ? "The user declined this task. Do not retry it without asking them."
         : "Refused by policy. Do this step another way or ask the user to do it.";
@@ -614,7 +711,7 @@ export function failHint(code?: string): string {
     case "manual_takeover":
       return "The user took over Skydive. Ask them what happened before retrying.";
     case "helper_missing":
-      return "Run `npx skydive-tandem setup` on the Mac to build the native helper.";
+      return "Run `npx -y github:junhyeongkim2/skydive-tandem setup` on the Mac to build the native helper.";
     default:
       return "Check skydive_status, fix the reported problem, then retry once.";
   }

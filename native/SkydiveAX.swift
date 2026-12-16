@@ -232,6 +232,15 @@ func panelState(_ app: NSRunningApplication) -> Record {
   ]
 }
 
+/// For up to a minute after a task the menu offers "Stop Skydive and Hide Composer" instead of the plain
+/// item. With "Stop Skydive" greyed out nothing is running, so that one cannot end anything.
+func hideItem(_ root: AXUIElement) -> AXUIElement? {
+  if let plain = sessionItem(root, "Hide Composer") { return plain }
+  guard let stop = sessionItem(root, "Stop Skydive"), get(stop, "AXEnabled") as? Bool == false
+  else { return nil }
+  return sessionItem(root, "Stop Skydive and Hide Composer")
+}
+
 func wait(_ seconds: Double, _ ready: () -> Bool) -> Bool {
   let end = Date(timeIntervalSinceNow: seconds)
   while Date() < end {
@@ -350,21 +359,46 @@ if command == "hide" {
   guard state["working"] as? Bool == false, state["draft"] as? Bool == false,
     state["voice"] as? Bool == false
   else { fail("not_idle") }
-  guard let hide = sessionItem(appRoot(app), "Hide Composer") else { fail("no_hide_item") }
+  guard let hide = hideItem(appRoot(app)) else { fail("no_hide_item") }
   finish(["hide_sent": press(hide)])
 }
 
-// Take back a draft nobody sent. Only the exact text the bridge wrote is removed.
+/// Empty Skydive's field and make sure it stays empty. A field opened through voice mode takes the new
+/// value, then Skydive puts its own copy of the text back within a second. After hiding the composer and
+/// showing it again from the menu, the change holds.
+func emptyField(_ root: AXUIElement) -> Bool {
+  func field() -> AXUIElement? { launcher(root).flatMap { editor(root, $0) } }
+  func clear() -> Bool {
+    guard let box = field(),
+      AXUIElementSetAttributeValue(box, "AXValue" as CFString, "" as CFString) == .success
+    else { return false }
+    return !wait(1.5) { field().map { get($0, "AXValue") as? String != "" } ?? true }
+  }
+  if clear() { return true }
+  guard let hide = hideItem(root), press(hide), wait(3, { launcher(root) == nil }) else { return false }
+  pause(0.5)
+  guard let show = sessionItem(root, "Show Composer"), press(show), wait(3, { field() != nil }) else {
+    return false
+  }
+  pause(0.5)
+  return clear()
+}
+
+// Take back a draft nobody sent. Only text the bridge wrote is removed: the whole task, or the start of
+// it when the helper was stopped while typing. Keys already on their way get a moment to arrive.
 if command == "clear" {
   guard let app = current(), app.processIdentifier == input["pid"] as? Int32,
     let text = input["text"] as? String, !text.isEmpty
   else { fail("session_changed") }
   let root = appRoot(app)
-  guard let window = launcher(root), let field = editor(root, window),
-    get(field, "AXValue") as? String == text
+  func value() -> String? {
+    launcher(root).flatMap { editor(root, $0) }.flatMap { get($0, "AXValue") as? String }
+  }
+  _ = wait(1) { value() == text }
+  guard let written = value(),
+    written == text || (written.utf16.count >= 10 && text.hasPrefix(written))
   else { finish(["cleared": false]) }
-  let ok = AXUIElementSetAttributeValue(field, "AXValue" as CFString, "" as CFString) == .success
-  finish(["cleared": ok])
+  finish(["cleared": emptyField(root)])
 }
 
 /// How Skydive itself filed the task. Reads its local task store read-only and only ever reports
@@ -466,16 +500,8 @@ if command == "send" {
 
   // 1. Open the field through voice mode, then turn the microphone off again.
   if launcher(root) != nil {
-    // For up to a minute after a task the menu offers "Stop Skydive and Hide Composer" instead of the
-    // plain item. With "Stop Skydive" greyed out nothing is running, so that one cannot end anything.
-    func hideItem() -> AXUIElement? {
-      if let plain = sessionItem(root, "Hide Composer") { return plain }
-      guard let stop = sessionItem(root, "Stop Skydive"), get(stop, "AXEnabled") as? Bool == false
-      else { return nil }
-      return sessionItem(root, "Stop Skydive and Hide Composer")
-    }
-    guard wait(7, { launcher(root) == nil || hideItem() != nil }) else { fail("panel_not_ready") }
-    if launcher(root) != nil, let hide = hideItem() { press(hide) }
+    guard wait(7, { launcher(root) == nil || hideItem(root) != nil }) else { fail("panel_not_ready") }
+    if launcher(root) != nil, let hide = hideItem(root) { press(hide) }
     guard wait(5, { launcher(root) == nil }) else { fail("panel_not_ready") }
     pause(0.25)
   }
@@ -500,7 +526,7 @@ if command == "send" {
   AXUIElementSetAttributeValue(box, "AXFocused" as CFString, kCFBooleanTrue)
   pause(0.3)
   func giveUp(_ code: String) -> Never {
-    if let box = field() { AXUIElementSetAttributeValue(box, "AXValue" as CFString, "" as CFString) }
+    if field() != nil && value() != "" { _ = emptyField(root) }
     fail(code)
   }
   key(0, "a", to: pid)

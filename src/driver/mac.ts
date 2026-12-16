@@ -28,6 +28,8 @@ function helper(command: string, input: object, timeoutMs: number, signal?: Abor
   if (!existsSync(bin)) {
     return Promise.reject(new DriverError("helper_missing", `Native helper not found at ${bin}. Run: skydive-tandem setup`));
   }
+  // An abort that came first never fires the listener below.
+  if (signal?.aborted) return Promise.reject(new DriverError("interrupted_before_return"));
   return new Promise((resolve, reject) => {
     const child = spawn(bin, [command], { stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
@@ -137,7 +139,7 @@ export class MacDriver implements SkydiveDriver {
 
   async clearDraft(q: { pid: number; text: string }): Promise<boolean> {
     try {
-      return (await helper("clear", q, 5000)).cleared === true;
+      return (await helper("clear", q, 15_000)).cleared === true;
     } catch {
       return false;
     }

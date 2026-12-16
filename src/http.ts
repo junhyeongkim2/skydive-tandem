@@ -24,13 +24,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { view, TERMINAL, type ApprovalPlan, type Engine } from "./engine.js";
-import { assessRisk, MAX_TASK_CHARS, needsApproval, oneLine } from "./policy.js";
+import { assessRisk, MAX_TASK_CHARS, namesTheMac, needsApproval, oneLine } from "./policy.js";
 import { createMcpServer, type ServerConfig } from "./server.js";
 import { openApiSpec } from "./openapi.js";
 
 export function loadOrCreateToken(file: string): string {
   if (process.env.SKYDIVE_TANDEM_TOKEN) return process.env.SKYDIVE_TANDEM_TOKEN;
-  if (existsSync(file)) return readFileSync(file, "utf8").trim();
+  const saved = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  if (saved) return saved;
   mkdirSync(dirname(file), { recursive: true });
   const token = "skt_" + randomBytes(24).toString("base64url");
   writeFileSync(file, token + "\n", { mode: 0o600 });
@@ -42,7 +43,7 @@ function authorized(req: IncomingMessage, token: string): boolean {
   const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const a = Buffer.from(given);
   const b = Buffer.from(token);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {
@@ -121,7 +122,7 @@ export function createHttpServer(engine: Engine, config: ServerConfig, opts: Htt
         if (!Number.isInteger(timeout) || timeout < 5 || timeout > 1800) return send(res, 400, { error: "invalid_timeout" });
         const risk = assessRisk(`${task} ${app}`);
         if (risk.level === "blocked") return send(res, 403, { state: "rejected", error: "blocked_by_policy", reasons: risk.reasons });
-        const simulated = risk.level === "risky" && (await engine.driver.simulator(app));
+        const simulated = risk.level === "risky" && !namesTheMac(task) && (await engine.driver.simulator(app));
         const required = needsApproval(config.approvalMode, risk, body?.require_approval === true, app, undefined, simulated);
         const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
         const expected = typeof body?.expected_text === "string" ? body.expected_text.trim().slice(0, 200) : undefined;

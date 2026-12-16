@@ -57,6 +57,8 @@ const ANSWER_MS = 30 * 60_000;
 export async function elicitApproval(
   server: Server,
   req: { task: string; app: string; reasons: string[]; client: string },
+  /** Withdraws the question when the client gives up on the call, so a late Accept starts nothing. */
+  signal?: AbortSignal,
 ): Promise<{ approved: boolean; via: string }> {
   try {
     const res = await server.elicitInput(
@@ -64,14 +66,15 @@ export async function elicitApproval(
         mode: "form",
         message: question(req),
         // Keep a field in the form: Codex accepts forms without fields by itself in some modes.
-        // It starts at yes, so a person only has to press Accept.
+        // Claude Code shows the form to a person, so there it starts at yes and one press on Accept is
+        // enough. Elsewhere it starts at no: a client that fills in defaults by itself must not say yes.
         requestedSchema: {
           type: "object",
-          properties: { approve: { type: "boolean", title: "Run it on my Mac", default: true } },
+          properties: { approve: { type: "boolean", title: "Run it on my Mac", default: req.client === "claude-code" } },
           required: ["approve"],
         },
       },
-      { timeout: ANSWER_MS },
+      { timeout: ANSWER_MS, signal },
     );
     return { approved: res.action === "accept" && res.content?.approve === true, via: "mcp_elicitation" };
   } catch {

@@ -29,6 +29,8 @@ export interface MockOptions {
   workMs?: number;
   /** How long the simulated person takes to press Return. */
   returnMs?: number;
+  /** How long Skydive takes to start working after Return. */
+  startMs?: number;
   outcome?: MockOutcome;
   trusted?: boolean;
   /** Pretend the simulator window shows a real phone. */
@@ -56,6 +58,7 @@ export class MockDriver implements SkydiveDriver {
   private filed: TaskRecord | null = null;
   private pendingText: string | null = null;
   private returnAt: number | null = null;
+  private startAt: number | null = null;
   readonly submitted: string[] = [];
   stops = 0;
 
@@ -79,10 +82,14 @@ export class MockDriver implements SkydiveDriver {
       this.returnAt = null;
       this.draft_ = false;
       if (outcome !== "never_start") {
-        this.working = true;
         this.filed = { state: "active" };
-        this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
+        this.startAt = Date.now() + (this.opts.startMs ?? 0);
       }
+    }
+    if (this.startAt !== null && Date.now() >= this.startAt) {
+      this.startAt = null;
+      this.working = true;
+      this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
     }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
       this.working = false;

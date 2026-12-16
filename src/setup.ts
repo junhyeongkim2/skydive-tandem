@@ -9,7 +9,7 @@
  * Nothing is sent anywhere. `skydive-tandem uninstall` reverses steps 3 and 4.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, copyFileSync, chmodSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, copyFileSync, chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -78,6 +78,17 @@ export function stableNode(exec = process.execPath, path = process.env.PATH ?? "
   return exec;
 }
 
+/** Make sure this package.json says "module", keeping whatever else is in it. */
+export function markAsModule(file: string): void {
+  let have: Record<string, unknown> = { private: true };
+  try {
+    have = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    /* none yet */
+  }
+  if (have.type !== "module") writeFileSync(file, JSON.stringify({ ...have, type: "module" }, null, 2) + "\n");
+}
+
 function sh(cmd: string, args: string[], dry: boolean, quiet = false): boolean {
   console.log(c.dim(`  $ ${[cmd, ...args].map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")}`));
   if (dry) return true;
@@ -107,7 +118,7 @@ export async function setup(flags: SetupFlags): Promise<number> {
   console.log(c.bold("\n🪂 Skydive Tandem setup\n"));
   if (!mac && !flags.force) {
     console.log(c.yellow("Skydive only runs in the ChatGPT app on macOS, so there is nothing to install here."));
-    console.log(`Try the flow anyway with a simulated Skydive:  ${c.cyan("npx skydive-tandem demo --mock")}\n`);
+    console.log(`Try the flow anyway with a simulated Skydive:  ${c.cyan("npx -y github:junhyeongkim2/skydive-tandem demo --mock")}\n`);
     return 1;
   }
   const node = stableNode();
@@ -148,7 +159,7 @@ export async function setup(flags: SetupFlags): Promise<number> {
     chmodSync(cli, 0o755);
     // cli.js is an ES module. Without this, node asks the nearest package.json above, and a
     // CommonJS one in the home folder would stop the server from starting.
-    writeFileSync(join(paths.home, "package.json"), '{ "private": true, "type": "module" }\n');
+    markAsModule(join(paths.home, "package.json"));
     for (const dir of ["native", "recipes"]) {
       if (resolve(root, dir) !== resolve(paths.home, dir)) cpSync(join(root, dir), join(paths.home, dir), { recursive: true });
     }

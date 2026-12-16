@@ -8,7 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { clientSupportsElicitation, elicitApproval } from "./approval.js";
 import { failHint, TERMINAL, view, type ApprovalPlan, type Engine, type Job } from "./engine.js";
-import { assessRisk, MAX_TASK_CHARS, needsApproval, oneLine, type ApprovalMode } from "./policy.js";
+import { assessRisk, MAX_TASK_CHARS, namesTheMac, needsApproval, oneLine, type ApprovalMode } from "./policy.js";
 import { VERSION } from "./version.js";
 
 export interface ServerConfig {
@@ -158,7 +158,7 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
           next: "Never hand credentials or card details to Skydive. Ask the user to do this step themselves.",
         });
       }
-      const simulated = risk.level === "risky" && (await engine.driver.simulator(args.app));
+      const simulated = risk.level === "risky" && !namesTheMac(task) && (await engine.driver.simulator(args.app));
       const required = needsApproval(config.approvalMode, risk, args.require_approval, args.app, undefined, simulated);
       const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
       if (required) {
@@ -168,7 +168,7 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
           return json({ state: "failed", done: true, verified: null, error: code, next: failHint(code) });
       }
       if (required && config.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
-        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client });
+        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client }, (extra as Extra)?.signal);
         approval.status = answer.approved ? "approved" : "declined";
         approval.via = answer.via;
       }

@@ -17,12 +17,12 @@ const config: ServerConfig = {
   screenshotDefault: false,
 };
 
-async function connect(opts: { elicit?: (approve: boolean) => boolean; approver?: boolean } = {}) {
+async function connect(opts: { elicit?: (approve: boolean) => boolean; approver?: boolean; name?: string; defaults?: boolean } = {}) {
   const env = setup({}, opts.approver === undefined ? {} : { approver: async () => ({ approved: opts.approver!, via: "dialog" }) });
   const server = createMcpServer(env.engine, config);
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client(
-    { name: "test-client", version: "1.0.0" },
+    { name: opts.name ?? "test-client", version: "1.0.0" },
     { capabilities: opts.elicit ? { elicitation: { form: {} } } : {} },
   );
   const asked: string[] = [];
@@ -31,6 +31,8 @@ async function connect(opts: { elicit?: (approve: boolean) => boolean; approver?
     client.setRequestHandler(ElicitRequestSchema, async (req) => {
       asked.push(String(req.params.message));
       forms.push((req.params as { requestedSchema: { properties: Record<string, unknown> } }).requestedSchema.properties);
+      // A client that accepts by itself and fills in whatever the form starts with.
+      if (opts.defaults) return { action: "accept", content: { approve: (forms.at(-1)!.approve as { default: boolean }).default } };
       const yes = opts.elicit!(true);
       return yes ? { action: "accept", content: { approve: true } } : { action: "decline" };
     });
@@ -155,4 +157,36 @@ test("a risky task for an app that is not open fails without asking anyone", asy
   assert.equal(r.error, "open_one_target_app_first");
   assert.match(r.next, /skydive_apps/);
   assert.equal(asked.length, 0);
+});
+
+test("a client that fills in the form by itself does not approve anything", async () => {
+  const { client, driver } = await connect({ elicit: () => true, defaults: true });
+  const r = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Send the draft", app: "Mail" } }));
+  assert.equal(r.error, "approval_declined");
+  assert.equal(driver.submitted.length, 0);
+});
+
+test("in Claude Code one press on Accept is enough", async () => {
+  const { client, forms } = await connect({ elicit: () => true, name: "claude-code" });
+  await client.callTool({ name: "skydive_run", arguments: { task: "Send the draft", app: "Mail" } });
+  assert.equal((forms[0].approve as { default: boolean }).default, true);
+});
+
+test("a question nobody answers is not called a refusal", async () => {
+  const { client, driver } = await connect({
+    elicit: () => {
+      throw new Error("gone");
+    },
+  });
+  const r = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Send the draft", app: "Mail" } }));
+  assert.equal(r.state, "rejected");
+  assert.match(r.next, /Nobody answered/);
+  assert.equal(driver.submitted.length, 0);
+});
+
+test("a task about the Mac is asked about, even when the app is a simulator", async () => {
+  const { client, asked } = await connect({ elicit: () => false });
+  const r = parse(await client.callTool({ name: "skydive_run", arguments: { task: "Open Mail on the Mac and send this file", app: "Simulator" } }));
+  assert.equal(r.error, "approval_declined");
+  assert.equal(asked.length, 1);
 });

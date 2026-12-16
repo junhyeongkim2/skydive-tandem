@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isSimulatorApp, showsSimulator } from "../src/driver/mac.js";
-import { assessRisk, needsApproval, oneLine, wrapTask } from "../src/policy.js";
+import { assessRisk, namesTheMac, needsApproval, oneLine, wrapTask } from "../src/policy.js";
 
 test("credentials and card numbers are blocked", () => {
   assert.equal(assessRisk("Type my password into the login field").level, "blocked");
@@ -82,4 +82,21 @@ test("Device Hub shows a simulator only when a booted one has that name and no r
 test("the old Simulator names still mean the simulator", () => {
   for (const a of ["Simulator", "com.apple.iphonesimulator", "iOS Simulator"]) assert.equal(isSimulatorApp(a), true, a);
   for (const a of ["Safari", "com.apple.dt.Xcode"]) assert.equal(isSimulatorApp(a), false, a);
+});
+
+test("plurals, -ing forms and odd spellings do not slip past the rules", () => {
+  for (const t of ["Type the passwords", "Paste my_password", "Copy the API-keys", "비밀번호 입력".normalize("NFD"), "Enter the pass​word", "ｐａｓｓｗｏｒｄ"])
+    assert.equal(assessRisk(t).level, "blocked", t);
+  for (const t of ["Start sending it", "He deletes the row", "Submitting the form", "The invoice is paid", "Creating an account", "메일 전송".normalize("NFD")])
+    assert.equal(assessRisk(t).level, "risky", t);
+});
+
+test("words that only look like a risky one stay normal", () => {
+  for (const t of ["Draw a sender shape", "Open the Payroll chart", "Make a resendable box", "Click the Email field", "Type Compass in the box"])
+    assert.equal(assessRisk(t).level, "normal", t);
+});
+
+test("a task that names the Mac is not only about the phone", () => {
+  for (const t of ["Open Mail on the Mac", "Use Finder to send it", "맥에서 메일 보내", "macOS 설정 열어"]) assert.equal(namesTheMac(t), true, t);
+  for (const t of ["Tap Create account", "맥락을 읽고 제출 눌러", "Type MacGyver in the name field"]) assert.equal(namesTheMac(t), false, t);
 });
