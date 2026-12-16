@@ -12,7 +12,9 @@ on your Mac, then gets back a verified result and a screenshot, fixes what broke
 [English](README.md) · [한국어](README.ko.md)
 
 <!-- GIF: docs/media/hero.gif — Claude Code fuzzes an iOS app, Skydive taps, a crash is fixed, the re-test passes -->
-<img src="docs/media/hero-placeholder.svg" alt="Hero demo: Claude Code and Skydive working in tandem" width="720">
+<img src="docs/media/hero.gif" alt="Animation of the loop: Claude Code plans an attack, Skydive taps the app, Claude fixes the bug, Skydive re-tests" width="720">
+
+<sub>Animation of the loop (simulated Skydive). A screen recording is coming.</sub>
 
 ```bash
 npx -y github:junhyeongkim2/skydive-tandem setup

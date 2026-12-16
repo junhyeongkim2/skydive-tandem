@@ -12,7 +12,9 @@ Claude Code, Codex, 또는 아무 AI 비서가 Mac 화면 작업을 [Skydive](ht
 [English](README.md) · [한국어](README.ko.md)
 
 <!-- GIF: docs/media/hero.gif — Claude Code가 iOS 앱을 퍼징하고, Skydive가 탭하고, 크래시를 고치고, 재테스트 통과 -->
-<img src="docs/media/hero-placeholder.svg" alt="Claude Code와 Skydive가 번갈아 일하는 데모" width="720">
+<img src="docs/media/hero.gif" alt="루프 애니메이션: Claude Code가 공격을 짜고, Skydive가 앱을 누르고, Claude가 버그를 고치고, Skydive가 다시 확인" width="720">
+
+<sub>루프 설명용 애니메이션 (Skydive 시뮬레이션). 실제 화면 녹화는 곧 올라옵니다.</sub>
 
 ```bash
 npx -y github:junhyeongkim2/skydive-tandem setup

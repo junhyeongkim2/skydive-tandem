@@ -6,10 +6,17 @@ Drafts only. Nothing here has been posted.
 
 1. Make the repository public (it starts private).
 2. Record the real GIFs/videos on your Mac (scripts in [video-scripts.md](video-scripts.md)) and replace
-   `docs/media/hero-placeholder.svg` with `docs/media/hero.gif`.
+   the animated `docs/media/hero.gif` with a real recording.
 3. Run the phone fuzz demo on a real app at least once and use **real numbers** (how many attacks, what broke).
    Replace every `{…}` placeholder in the drafts. Do not post numbers you did not see.
 4. Check that `npx -y github:junhyeongkim2/skydive-tandem setup` works from a clean Mac.
+
+## Ready-made animation
+
+`promo/videos/` has a 30-second animation of the loop in Korean and English, 16:9 (X, YouTube) and 9:16
+(Threads, Reels, Shorts). It is an illustration with a simulated Skydive, labeled as such on screen. Use it as a teaser
+or a fallback; a real screen recording from your Mac is stronger. Re-render with
+`python3 promo/render/render.py --lang ko --size 1080x1920 --out out.mp4` (Pillow + ffmpeg).
 
 ## The viral hooks (what each draft leans on)
 
