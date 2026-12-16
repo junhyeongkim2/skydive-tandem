@@ -65,6 +65,8 @@ export class MockDriver implements SkydiveDriver {
     { pid: 103, name: "Freeform", bundleId: "com.apple.freeform", active: false },
     { pid: 104, name: "iMovie", bundleId: "com.apple.iMovieApp", active: false },
     { pid: 105, name: "Calculator", bundleId: "com.apple.calculator", active: false },
+    { pid: 106, name: "Mail", bundleId: "com.apple.mail", active: false },
+    { pid: 107, name: "Safari", bundleId: "com.apple.Safari", active: false },
   ];
 
   constructor(public opts: MockOptions = {}) {
