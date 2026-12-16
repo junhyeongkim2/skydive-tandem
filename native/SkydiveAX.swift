@@ -2,14 +2,14 @@
 //
 // It talks to the official Skydive app through the macOS Accessibility API. One command per
 // run: JSON in on stdin, JSON out on stdout. It never reads the screen contents, never uses the
-// clipboard, never sends keystrokes anywhere but the verified Skydive process, and refuses to
-// type into anything that is not signed by OpenAI.
+// clipboard, never sends keystrokes or clicks, and refuses to write into anything that is not
+// signed by OpenAI. Skydive only accepts a real Return key, so a person starts every task.
 //
-// Commands: status, apps, target, submit, stop, hide
+// Commands: status, apps, target, draft, clear, stop, hide
 //
 // Derived from src/SkyAX.swift in 1510207073/skydive-bridge (MIT License, Copyright (c) 2026
-// 1510207073 and Skydive Bridge contributors), with the Unicode typing and Return handling
-// learned in gulbaki/skydive-mcp (MIT License, Copyright (c) 2026 gulbaki). See NOTICE.
+// 1510207073 and Skydive Bridge contributors), with lessons from gulbaki/skydive-mcp
+// (MIT License, Copyright (c) 2026 gulbaki). See NOTICE.
 
 import AppKit
 import ApplicationServices
@@ -169,33 +169,60 @@ func stopButton(_ window: AXUIElement) -> AXUIElement? {
   walk(window) { string($0, "AXRole") == "AXButton" && names($0).contains("Stop Skydive") }
 }
 
+/// An item of Skydive's Session menu, by title.
+func sessionItem(_ root: AXUIElement, _ title: String) -> AXUIElement? {
+  guard let menu = get(root, "AXMenuBar") else { return nil }
+  let items = get(menu as! AXUIElement, "AXChildren") as? [AXUIElement] ?? []
+  guard let session = items.first(where: { string($0, "AXTitle") == "Session" }) else { return nil }
+  return walk(session) {
+    string($0, "AXRole") == "AXMenuItem" && string($0, "AXTitle") == title
+  }
+}
+
+@discardableResult
+func press(_ element: AXUIElement) -> Bool {
+  AXUIElementPerformAction(element, "AXPress" as CFString) == .success
+}
+
 func workingLabel(_ window: AXUIElement) -> Bool {
   walk(window) { names($0).contains("Working") } != nil
 }
 
-func voice(_ window: AXUIElement) -> Bool {
-  let labels = ["Listening", "Mute", "Mute microphone", "Stop listening", "Disconnect voice"]
-  return walk(window) { element in names(element).contains { labels.contains($0) } } != nil
+func voice(_ root: AXUIElement, _ window: AXUIElement?) -> Bool {
+  if sessionItem(root, "Stop Voice") != nil { return true }
+  guard let window else { return false }
+  let labels = ["Listening", "Mute", "Mute microphone", "Unmute microphone", "Stop listening"]
+  return walk(window) { element in
+    if names(element).contains(where: { labels.contains($0) }) { return true }
+    // The collapsed panel keeps "Listening" in the value of its "Expand voice input" button.
+    return string(element, "AXRole") == "AXButton" && string(element, "AXValue") == "Listening"
+  } != nil
+}
+
+/// Whether Skydive is executing a task: Session > Stop Skydive is enabled only then. The panel's
+/// own Stop button always reports itself as enabled, even with the mic button drawn over it, so it
+/// only counts when the menu cannot be read. Stop also lights up for a few seconds after the panel
+/// opens, so a draft that is still in the field means the task has not started.
+func isWorking(_ root: AXUIElement, _ window: AXUIElement?, draft: Bool) -> Bool {
+  if draft { return false }
+  if let enabled = sessionItem(root, "Stop Skydive").flatMap({ get($0, "AXEnabled") as? Bool }) {
+    return enabled
+  }
+  guard let window else { return false }
+  let idleMic = walk(window) { names($0).contains("Speak to Skydive") } != nil
+  let stop = stopButton(window).flatMap { get($0, "AXEnabled") as? Bool } ?? false
+  return workingLabel(window) || (stop && !idleMic)
 }
 
 func panelState(_ app: NSRunningApplication) -> Record {
-  var record: Record = [
-    "pid": app.processIdentifier, "open": false, "working": false, "draft": false,
-    "voice": false, "editor": false, "stop_enabled": false,
-  ]
   let root = appRoot(app)
-  guard let window = launcher(root) else { return record }
-  let text = editor(root, window).flatMap { get($0, "AXValue") as? String }
+  let window = launcher(root)
+  let text = window.flatMap { editor(root, $0) }.flatMap { get($0, "AXValue") as? String }
   let draft = !(text?.isEmpty ?? true)
-  let stopEnabled = stopButton(window).flatMap { get($0, "AXEnabled") as? Bool } ?? false
-  record["open"] = true
-  record["editor"] = text != nil
-  record["draft"] = draft
-  record["voice"] = voice(window)
-  record["stop_enabled"] = stopEnabled
-  // Stop can light up while someone edits the field, so it only counts with an empty field.
-  record["working"] = workingLabel(window) || (stopEnabled && !draft)
-  return record
+  return [
+    "pid": app.processIdentifier, "open": window != nil, "editor": text != nil, "draft": draft,
+    "voice": voice(root, window), "working": isWorking(root, window, draft: draft),
+  ]
 }
 
 // MARK: - Commands
@@ -266,15 +293,15 @@ if command == "target" {
 }
 
 if command == "stop" {
-  guard let app = current(), app.processIdentifier == input["pid"] as? Int32,
-    let window = launcher(appRoot(app))
-  else { fail("session_changed") }
-  guard let button = stopButton(window), get(button, "AXEnabled") as? Bool != false else {
-    fail("no_active_task")
+  guard let app = current(), app.processIdentifier == input["pid"] as? Int32 else {
+    fail("session_changed")
   }
-  guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else {
-    fail("stop_failed")
-  }
+  let root = appRoot(app)
+  let window = launcher(root)
+  guard isWorking(root, window, draft: false),
+    let button = sessionItem(root, "Stop Skydive") ?? window.flatMap(stopButton)
+  else { fail("no_active_task") }
+  guard press(button) else { fail("stop_failed") }
   finish(["stop_pressed": true])
 }
 
@@ -284,37 +311,47 @@ if command == "hide" {
   }
   let state = panelState(app)
   guard state["working"] as? Bool == false, state["draft"] as? Bool == false,
-    state["voice"] as? Bool == false, let menu = get(appRoot(app), "AXMenuBar")
+    state["voice"] as? Bool == false
   else { fail("not_idle") }
-  let bar = menu as! AXUIElement
-  guard
-    let session = (get(bar, "AXChildren") as? [AXUIElement])?.first(where: {
-      string($0, "AXTitle") == "Session"
-    }),
-    let hide = walk(
-      session,
-      { string($0, "AXTitle") == "Hide Composer" && string($0, "AXRole") == "AXMenuItem" })
-  else { fail("no_hide_item") }
-  finish(["hide_sent": AXUIElementPerformAction(hide, "AXPress" as CFString) == .success])
+  guard let hide = sessionItem(appRoot(app), "Hide Composer") else { fail("no_hide_item") }
+  finish(["hide_sent": press(hide)])
 }
 
-guard command == "submit" else { fail("unknown_command") }
+// Take back a draft nobody sent. Only the exact text the bridge wrote is removed.
+if command == "clear" {
+  guard let app = current(), app.processIdentifier == input["pid"] as? Int32,
+    let text = input["text"] as? String, !text.isEmpty
+  else { fail("session_changed") }
+  let root = appRoot(app)
+  guard let window = launcher(root), let field = editor(root, window),
+    get(field, "AXValue") as? String == text
+  else { finish(["cleared": false]) }
+  let ok = AXUIElementSetAttributeValue(field, "AXValue" as CFString, "" as CFString) == .success
+  finish(["cleared": ok])
+}
+
+guard command == "draft" else { fail("unknown_command") }
 guard let text = input["text"] as? String, !text.isEmpty, text.utf16.count <= 4000,
   text.rangeOfCharacter(from: .newlines) == nil,
   let target = input["pid"] as? Int32
 else { fail("invalid_request") }
 guard installed, let appURL = location else { fail("skydive_not_installed") }
-let typing = (input["input"] as? String) == "type"
 
 if let app = current() {
   let state = panelState(app)
   if state["working"] as? Bool == true || state["voice"] as? Bool == true { fail("skydive_busy") }
   if state["draft"] as? Bool == true { fail("existing_draft") }
+  // Opening a hidden Skydive can start voice mode. Showing the composer from its menu does not.
+  if state["open"] as? Bool == false, let show = sessionItem(appRoot(app), "Show Composer") {
+    press(show)
+    for _ in 0..<20 where launcher(appRoot(app)) == nil { pause(0.1) }
+  }
 }
 // Skydive works on what is on screen, so the target app must be in front when the task starts.
 guard foreground() == target else { fail("target_not_foreground") }
 
-// Ask Launch Services to reopen Skydive, like clicking its Dock icon. This shows the panel.
+// Ask Launch Services to bring Skydive forward, like clicking its Dock icon. Its field then has
+// the cursor, so the person only presses Return.
 let opener = Process()
 opener.executableURL = URL(fileURLWithPath: "/usr/bin/open")
 opener.arguments = [appURL.path]
@@ -324,89 +361,29 @@ do {
 } catch { fail("open_failed") }
 guard opener.terminationStatus == 0 else { fail("open_failed") }
 
-/// Type with Unicode key events sent only to Skydive, checking the field after every chunk.
-func typeDraft(_ text: String, into field: AXUIElement, pid: pid_t) {
-  var prefix = ""
-  var remaining = Substring(text)
-  while !remaining.isEmpty {
-    var chunk = ""
-    while let next = remaining.first, chunk.utf16.count + String(next).utf16.count <= 20 {
-      chunk.append(remaining.removeFirst())
-    }
-    guard !chunk.isEmpty, get(field, "AXValue") as? String == prefix else {
-      fail("typing_interrupted")
-    }
-    let units = Array(chunk.utf16)
-    for down in [true, false] {
-      guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else {
-        fail("typing_unavailable")
-      }
-      event.flags = []
-      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-      event.postToPid(pid)
-      usleep(40000)
-    }
-    prefix += chunk
-    pause(0.12)
+/// Keep the microphone off: voice was idle before this command, so it only runs because we opened
+/// the app. Skydive starts voice a moment after the panel shows, so watch for it.
+func keepVoiceOff(_ root: AXUIElement, for seconds: Double) {
+  let end = Date(timeIntervalSinceNow: seconds)
+  while Date() < end {
+    if let stop = sessionItem(root, "Stop Voice") { press(stop) }
+    pause(0.1)
   }
 }
 
-for _ in 0..<50 {
-  usleep(100000)
-  pause(0.01)
+for _ in 0..<60 {
+  pause(0.1)
   guard let app = current(), foreground() == app.processIdentifier else { continue }
   let root = appRoot(app)
-  guard let window = launcher(root) else { continue }
-  if workingLabel(window) || voice(window) { fail("skydive_busy") }
-  guard let field = editor(root, window) else { continue }
+  guard launcher(root) != nil else { continue }
+  keepVoiceOff(root, for: 1)
+  guard let window = launcher(root), let field = editor(root, window) else { continue }
+  guard !voice(root, window) else { fail("voice_active") }
   guard let value = get(field, "AXValue") as? String, value.isEmpty else { fail("existing_draft") }
-  if get(field, "AXFocused") as? Bool != true {
-    _ = AXUIElementPerformAction(window, "AXRaise" as CFString)
-    _ = AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue)
-    usleep(120000)
-  }
-  func focusedHere() -> Bool {
-    guard let focused = get(root, "AXFocusedUIElement") else { return false }
-    return CFEqual(field, focused) && foreground() == app.processIdentifier && !app.isTerminated
-      && !workingLabel(window) && !voice(window)
-  }
-  guard focusedHere(), get(field, "AXValue") as? String == "" else { fail("unsafe_focus") }
-
-  if typing {
-    typeDraft(text, into: field, pid: app.processIdentifier)
-  } else {
-    guard AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString) == .success
-    else { fail("cannot_set_prompt") }
-  }
-  usleep(200000)
-  guard focusedHere(), get(field, "AXValue") as? String == text else {
-    fail("draft_changed_not_submitted")
-  }
-
-  // Return goes to Skydive's pid only: no global keystroke, no mouse, no clipboard.
-  for down in [true, false] {
-    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down) else {
-      fail("return_unavailable")
-    }
-    event.flags = []
-    var carriageReturn: UniChar = 13
-    event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &carriageReturn)
-    event.postToPid(app.processIdentifier)
-    usleep(40000)
-  }
-
-  // An emptied field is the best available sign that Skydive took the task. Never resend.
-  var cleared = false
-  for _ in 0..<15 {
-    pause(0.1)
-    if (get(field, "AXValue") as? String ?? "").isEmpty {
-      cleared = true
-      break
-    }
-  }
-  finish([
-    "submitted": true, "pid": app.processIdentifier,
-    "delivery": cleared ? "draft_cleared" : "uncertain",
-  ])
+  guard AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString) == .success
+  else { fail("cannot_set_prompt") }
+  pause(0.2)
+  guard get(field, "AXValue") as? String == text else { fail("draft_changed") }
+  finish(["pid": app.processIdentifier, "delivery": "awaiting_return"])
 }
 fail("skydive_editor_unavailable")

@@ -11,6 +11,7 @@ export function openApiSpec(serverUrl: string) {
           "awaiting_approval",
           "waiting_for_desktop",
           "submitting",
+          "awaiting_return",
           "running",
           "verifying",
           "completed",

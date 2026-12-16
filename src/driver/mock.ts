@@ -7,9 +7,9 @@ import { writeFileSync } from "node:fs";
 import {
   DriverError,
   type AppInfo,
+  type DraftResult,
   type SkydiveDriver,
   type SkydiveState,
-  type SubmitResult,
   type TargetInfo,
   type TargetQuery,
 } from "../types.js";
@@ -18,11 +18,13 @@ export type MockOutcome =
   | "success" // works, then the expected text appears
   | "no_text" // works, but the expected text never appears
   | "stall" // keeps working until stopped
-  | "never_start" // the submit is swallowed: Skydive never starts
-  | "uncertain"; // the draft stays in the field after Return
+  | "never_start" // Return clears the field, but Skydive never starts
+  | "no_return"; // nobody presses Return
 
 export interface MockOptions {
   workMs?: number;
+  /** How long the simulated person takes to press Return. */
+  returnMs?: number;
   outcome?: MockOutcome;
   trusted?: boolean;
   /** Pretend the user already typed something into Skydive. */
@@ -40,10 +42,11 @@ export class MockDriver implements SkydiveDriver {
   readonly pid = 4242;
   private workingUntil = 0;
   private working = false;
-  private draft: boolean;
+  private draft_: boolean;
   private open = false;
   private revealed = new Set<string>();
   private pendingText: string | null = null;
+  private returnAt: number | null = null;
   readonly submitted: string[] = [];
   stops = 0;
 
@@ -56,11 +59,19 @@ export class MockDriver implements SkydiveDriver {
   ];
 
   constructor(public opts: MockOptions = {}) {
-    this.draft = opts.draft ?? false;
+    this.draft_ = opts.draft ?? false;
   }
 
   private tick() {
     const outcome = this.opts.outcome ?? "success";
+    if (this.returnAt !== null && outcome !== "no_return" && Date.now() >= this.returnAt) {
+      this.returnAt = null;
+      this.draft_ = false;
+      if (outcome !== "never_start") {
+        this.working = true;
+        this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
+      }
+    }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
       this.working = false;
       if (outcome === "success" && this.pendingText) this.revealed.add(this.pendingText);
@@ -75,7 +86,7 @@ export class MockDriver implements SkydiveDriver {
       running: true,
       open: this.open,
       working: this.working,
-      draft: this.draft,
+      draft: this.draft_,
       voice: false,
       editor: true,
       pid: this.pid,
@@ -104,21 +115,21 @@ export class MockDriver implements SkydiveDriver {
     this.pendingText = text ?? null;
   }
 
-  async submit(q: { text: string; targetPid: number }): Promise<SubmitResult> {
+  async draft(q: { text: string; targetPid: number }): Promise<DraftResult> {
     if (this.working) throw new DriverError("skydive_busy");
-    if (this.draft) throw new DriverError("existing_draft");
+    if (this.draft_) throw new DriverError("existing_draft");
     this.submitted.push(q.text);
     this.open = true;
-    const outcome = this.opts.outcome ?? "success";
-    if (outcome === "uncertain") {
-      this.draft = true;
-      return { submitted: true, pid: this.pid, delivery: "uncertain" };
-    }
-    if (outcome !== "never_start") {
-      this.working = true;
-      this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
-    }
-    return { submitted: true, pid: this.pid, delivery: "draft_cleared" };
+    this.draft_ = true;
+    this.returnAt = Date.now() + (this.opts.returnMs ?? 0);
+    return { pid: this.pid, delivery: "awaiting_return" };
+  }
+
+  async clearDraft(): Promise<boolean> {
+    const had = this.draft_;
+    this.draft_ = false;
+    this.returnAt = null;
+    return had;
   }
 
   async stop(): Promise<boolean> {

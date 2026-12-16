@@ -30,6 +30,7 @@ export function makeEngine(driver: SkydiveDriver = makeDriver()): Engine {
     lock: new DesktopLock(paths.lock),
     approver: macDialogApprover,
     settleMs: num(process.env.SKYDIVE_TANDEM_SETTLE_MS, 1500),
+    returnWaitMs: num(process.env.SKYDIVE_TANDEM_RETURN_WAIT_MS, 10 * 60_000),
     startGraceMs: num(process.env.SKYDIVE_TANDEM_START_GRACE_MS, 10_000),
     journal: paths.journal,
     shotsDir: paths.shots,

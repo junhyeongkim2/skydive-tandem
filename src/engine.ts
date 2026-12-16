@@ -4,7 +4,7 @@
  * Every task becomes a job with an id. Jobs run one at a time, across every client on this
  * Mac (see lock.ts). A job moves through these states:
  *
- *   queued → awaiting_approval → waiting_for_desktop → submitting → running → verifying
+ *   queued → awaiting_approval → waiting_for_desktop → submitting → awaiting_return → running → verifying
  *
  * and ends in exactly one of:
  *
@@ -14,6 +14,9 @@
  *   cancelled   Someone cancelled the job. If it was running, the bridge pressed Stop.
  *   uncertain   The bridge cannot tell whether Skydive received the task. Look before retrying.
  *   rejected    The task was refused by policy or a human declined it.
+ *
+ * Starting: Skydive ignores Return keys sent by programs, so the bridge writes the task into its
+ * field and a person presses Return. The bridge never tries to get around that.
  *
  * Completion detection: Skydive shows a working indicator and an enabled Stop button while it
  * runs. The engine polls that state, requires it to have been seen at least once, and then
@@ -31,6 +34,7 @@ export type JobState =
   | "awaiting_approval"
   | "waiting_for_desktop"
   | "submitting"
+  | "awaiting_return"
   | "running"
   | "verifying"
   | "completed"
@@ -90,6 +94,7 @@ export interface Job extends JobSpec {
   stopped?: boolean;
   screenshotPath?: string;
   evidence: {
+    /** awaiting_return, then sent once the person pressed Return. */
     delivery?: string;
     workingSeen: boolean;
     workingMs: number;
@@ -114,7 +119,9 @@ export interface EngineOptions {
   pollMs?: number;
   /** How long Skydive must stay idle after working before the job counts as finished. */
   settleMs?: number;
-  /** How long to wait for Skydive to start working after the submit. */
+  /** How long to wait for a person to press Return in Skydive. */
+  returnWaitMs?: number;
+  /** How long to wait for Skydive to start working after Return. */
   startGraceMs?: number;
   /** How long a job may wait for another client to free the desktop. */
   lockWaitMs?: number;
@@ -147,6 +154,7 @@ export class Engine {
     this.opts = {
       pollMs: 250,
       settleMs: 1500,
+      returnWaitMs: 10 * 60_000,
       startGraceMs: 10_000,
       lockWaitMs: 10 * 60_000,
       ...opts,
@@ -309,13 +317,16 @@ export class Engine {
       if (job.expectedText && target.match) throw new Fail("failed", "expected_text_already_present");
       if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start");
 
-      // 4. Submit.
+      // 4. Write the task into Skydive and wait for a person to press Return.
       job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved");
       this.record(job, "submitting");
-      const sent = await driver.submit({ text: job.prompt, targetPid: target.pid });
-      job.submittedAt = Date.now();
+      const sent = await driver.draft({ text: job.prompt, targetPid: target.pid });
       job.evidence.delivery = sent.delivery;
       skydivePid = sent.pid;
+      this.record(job, "awaiting_return");
+      await this.awaitReturn(job, sent.pid, signal);
+      job.submittedAt = Date.now();
+      job.evidence.delivery = "sent";
       this.record(job, "running");
 
       // 5. Watch until done, stopped or timed out.
@@ -337,8 +348,6 @@ export class Engine {
       }
     } catch (err) {
       if (err instanceof Fail) outcome = [err.state, err.code, err.warning];
-      else if (err instanceof DriverError && err.code === "submission_unknown")
-        outcome = ["uncertain", err.code, "Look at Skydive before retrying. The task may or may not have been sent."];
       else if (err instanceof DriverError) outcome = ["failed", err.code];
       else outcome = ["failed", "internal_error", String((err as Error)?.message ?? err)];
     } finally {
@@ -370,6 +379,24 @@ export class Engine {
       if (quiet >= 2) return true;
     }
     return false;
+  }
+
+  /** Resolves once the draft has left Skydive's field. Takes the draft back on cancel or timeout. */
+  private async awaitReturn(job: Job, pid: number, signal: AbortSignal) {
+    const { driver, pollMs, returnWaitMs } = this.opts;
+    const deadline = Date.now() + returnWaitMs;
+    for (;;) {
+      const s = await driver.status();
+      if (s.pid !== undefined && s.pid !== pid) throw new Fail("failed", "session_changed", "Skydive restarted before the task was sent.");
+      if (s.working || (s.open && s.editor !== false && !s.draft)) return;
+      if (signal.aborted || Date.now() >= deadline) {
+        const cleared = await driver.clearDraft({ pid, text: job.prompt! });
+        const warn = cleared ? undefined : "The task text may still be in the Skydive field. Clear it there.";
+        if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start", warn);
+        throw new Fail("cancelled", "return_not_pressed", warn);
+      }
+      await sleep(pollMs);
+    }
   }
 
   private async monitor(job: Job, pid: number, signal: AbortSignal) {
@@ -413,7 +440,7 @@ export class Engine {
       if (!job.evidence.workingSeen && now - submittedAt >= startGraceMs) {
         throw new Fail(
           "uncertain",
-          s.draft ? "draft_still_in_field" : "never_started",
+          "never_started",
           "Skydive did not start working. Look at the Skydive panel before trying again.",
         );
       }
@@ -460,6 +487,8 @@ export function view(job: Job) {
 /** One plain hint for the calling agent about what to do with this result. */
 export function nextStep(job: Job): string {
   switch (job.state) {
+    case "awaiting_return":
+      return `The task is typed into Skydive. Tell the user: "Press Return in the Skydive field to start." Then call skydive_result with job_id "${job.id}". Never press it for them.`;
     case "queued":
     case "awaiting_approval":
     case "waiting_for_desktop":
@@ -479,7 +508,9 @@ export function nextStep(job: Job): string {
         ? "Timed out and stopped. Break the task into smaller steps or raise timeout_seconds."
         : "Timed out. Skydive may still be running: ask the user to check it before you retry.";
     case "cancelled":
-      return "Cancelled.";
+      return job.error === "return_not_pressed"
+        ? "Nobody pressed Return in Skydive, so nothing ran. Ask the user whether they are at the Mac before retrying."
+        : "Cancelled.";
     case "rejected":
       return job.error === "approval_declined"
         ? "The user declined this task. Do not retry it without asking them."
@@ -506,6 +537,8 @@ function failHint(code?: string): string {
       return "expected_text is already on screen, so it cannot prove success. Pick text that only appears after the task.";
     case "desktop_busy":
       return "Another agent is using Skydive. Try again when it finishes.";
+    case "voice_active":
+      return "Skydive's voice mode is on. Ask the user to turn it off (Session > Stop Voice), then retry.";
     case "manual_takeover":
       return "The user took over Skydive. Ask them what happened before retrying.";
     case "helper_missing":

@@ -27,9 +27,10 @@ You are the brain, Skydive is the hands. Use it for UI work your own tools canno
 How to work in tandem:
 1. Do everything you can with your own tools first (code, CLI, files, APIs).
 2. Make sure the target app is open (skydive_apps lists running apps).
-3. Call skydive_run with ONE small, concrete UI task and, when you can, expected_text that only appears on success.
-4. Read the result. If state is not "completed" with verified true, check with your own tools (screenshot, logs, files) before you continue.
-5. Fix what you found with your own tools, then hand the next small step back to Skydive.
+3. Skydive only starts a task when a person presses Return in its field. Before the first task, tell the user to stay at the Mac. When a job is "awaiting_return", ask them to press Return. Never press it yourself.
+4. Call skydive_run with ONE small, concrete UI task and, when you can, expected_text that only appears on success.
+5. Read the result. If state is not "completed" with verified true, check with your own tools (screenshot, logs, files) before you continue.
+6. Fix what you found with your own tools, then hand the next small step back to Skydive.
 
 Rules: one task at a time; never put passwords, codes or card numbers in a task; never retry an "uncertain" job without looking first; a task that sends, deletes, pays or publishes waits for the user's approval.`;
 
@@ -137,7 +138,7 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
       title: "Hand a task to Skydive",
       description:
         "Hand one UI task to OpenAI Skydive, which uses the real screen, mouse and keyboard of this Mac. " +
-        "Queues the task, waits up to wait_seconds, and returns the job with its state, verification and next step. " +
+        "Types the task into Skydive; the user presses Return there to start it. Queues the task, waits up to wait_seconds, and returns the job with its state, verification and next step. " +
         "Tasks that send, publish, delete, pay or change settings wait for the user's approval. Uses the user's Skydive allowance.",
       inputSchema: runShape,
       annotations: { destructiveHint: true, openWorldHint: true },

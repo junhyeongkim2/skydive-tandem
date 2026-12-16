@@ -35,12 +35,11 @@ export interface TargetInfo {
   match?: boolean;
 }
 
-export interface SubmitResult {
-  submitted: boolean;
+export interface DraftResult {
   /** Skydive's pid. */
   pid: number;
-  /** draft_cleared: the field emptied after Return. uncertain: it did not. */
-  delivery: "draft_cleared" | "uncertain";
+  /** The text is in Skydive's field. Skydive only accepts a real Return key, so a person sends it. */
+  delivery: "awaiting_return";
 }
 
 export interface TargetQuery {
@@ -56,7 +55,10 @@ export interface SkydiveDriver {
   status(): Promise<SkydiveState>;
   apps(): Promise<AppInfo[]>;
   target(q: TargetQuery): Promise<TargetInfo>;
-  submit(q: { text: string; targetPid: number }): Promise<SubmitResult>;
+  /** Write the task into Skydive's field and bring Skydive forward. A person presses Return. */
+  draft(q: { text: string; targetPid: number }): Promise<DraftResult>;
+  /** Remove a draft nobody sent. Only removes exactly this text. */
+  clearDraft(q: { pid: number; text: string }): Promise<boolean>;
   /** Press Stop in Skydive. Resolves true when the press went through. */
   stop(skydivePid: number): Promise<boolean>;
   /** Hide the composer when it was closed before the job. */

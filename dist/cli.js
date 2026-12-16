@@ -30995,6 +30995,7 @@ var Engine = class {
     this.opts = {
       pollMs: 250,
       settleMs: 1500,
+      returnWaitMs: 10 * 6e4,
       startGraceMs: 1e4,
       lockWaitMs: 10 * 6e4,
       ...opts2
@@ -31141,10 +31142,13 @@ var Engine = class {
       if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start");
       job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved");
       this.record(job, "submitting");
-      const sent = await driver.submit({ text: job.prompt, targetPid: target.pid });
-      job.submittedAt = Date.now();
+      const sent = await driver.draft({ text: job.prompt, targetPid: target.pid });
       job.evidence.delivery = sent.delivery;
       skydivePid = sent.pid;
+      this.record(job, "awaiting_return");
+      await this.awaitReturn(job, sent.pid, signal);
+      job.submittedAt = Date.now();
+      job.evidence.delivery = "sent";
       this.record(job, "running");
       await this.monitor(job, sent.pid, signal);
       {
@@ -31162,8 +31166,6 @@ var Engine = class {
       }
     } catch (err) {
       if (err instanceof Fail) outcome = [err.state, err.code, err.warning];
-      else if (err instanceof DriverError && err.code === "submission_unknown")
-        outcome = ["uncertain", err.code, "Look at Skydive before retrying. The task may or may not have been sent."];
       else if (err instanceof DriverError) outcome = ["failed", err.code];
       else outcome = ["failed", "internal_error", String(err?.message ?? err)];
     } finally {
@@ -31193,6 +31195,23 @@ var Engine = class {
       if (quiet >= 2) return true;
     }
     return false;
+  }
+  /** Resolves once the draft has left Skydive's field. Takes the draft back on cancel or timeout. */
+  async awaitReturn(job, pid, signal) {
+    const { driver, pollMs, returnWaitMs } = this.opts;
+    const deadline = Date.now() + returnWaitMs;
+    for (; ; ) {
+      const s = await driver.status();
+      if (s.pid !== void 0 && s.pid !== pid) throw new Fail("failed", "session_changed", "Skydive restarted before the task was sent.");
+      if (s.working || s.open && s.editor !== false && !s.draft) return;
+      if (signal.aborted || Date.now() >= deadline) {
+        const cleared = await driver.clearDraft({ pid, text: job.prompt });
+        const warn = cleared ? void 0 : "The task text may still be in the Skydive field. Clear it there.";
+        if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start", warn);
+        throw new Fail("cancelled", "return_not_pressed", warn);
+      }
+      await sleep(pollMs);
+    }
   }
   async monitor(job, pid, signal) {
     const { driver, pollMs, settleMs, startGraceMs } = this.opts;
@@ -31230,7 +31249,7 @@ var Engine = class {
       if (!job.evidence.workingSeen && now - submittedAt >= startGraceMs) {
         throw new Fail(
           "uncertain",
-          s.draft ? "draft_still_in_field" : "never_started",
+          "never_started",
           "Skydive did not start working. Look at the Skydive panel before trying again."
         );
       }
@@ -31273,6 +31292,8 @@ function view(job) {
 }
 function nextStep(job) {
   switch (job.state) {
+    case "awaiting_return":
+      return `The task is typed into Skydive. Tell the user: "Press Return in the Skydive field to start." Then call skydive_result with job_id "${job.id}". Never press it for them.`;
     case "queued":
     case "awaiting_approval":
     case "waiting_for_desktop":
@@ -31290,7 +31311,7 @@ function nextStep(job) {
     case "timeout":
       return job.stopped ? "Timed out and stopped. Break the task into smaller steps or raise timeout_seconds." : "Timed out. Skydive may still be running: ask the user to check it before you retry.";
     case "cancelled":
-      return "Cancelled.";
+      return job.error === "return_not_pressed" ? "Nobody pressed Return in Skydive, so nothing ran. Ask the user whether they are at the Mac before retrying." : "Cancelled.";
     case "rejected":
       return job.error === "approval_declined" ? "The user declined this task. Do not retry it without asking them." : "Refused by policy. Do this step another way or ask the user to do it.";
     case "failed":
@@ -31314,6 +31335,8 @@ function failHint(code) {
       return "expected_text is already on screen, so it cannot prove success. Pick text that only appears after the task.";
     case "desktop_busy":
       return "Another agent is using Skydive. Try again when it finishes.";
+    case "voice_active":
+      return "Skydive's voice mode is on. Ask the user to turn it off (Session > Stop Voice), then retry.";
     case "manual_takeover":
       return "The user took over Skydive. Ask them what happened before retrying.";
     case "helper_missing":
@@ -39434,9 +39457,10 @@ You are the brain, Skydive is the hands. Use it for UI work your own tools canno
 How to work in tandem:
 1. Do everything you can with your own tools first (code, CLI, files, APIs).
 2. Make sure the target app is open (skydive_apps lists running apps).
-3. Call skydive_run with ONE small, concrete UI task and, when you can, expected_text that only appears on success.
-4. Read the result. If state is not "completed" with verified true, check with your own tools (screenshot, logs, files) before you continue.
-5. Fix what you found with your own tools, then hand the next small step back to Skydive.
+3. Skydive only starts a task when a person presses Return in its field. Before the first task, tell the user to stay at the Mac. When a job is "awaiting_return", ask them to press Return. Never press it yourself.
+4. Call skydive_run with ONE small, concrete UI task and, when you can, expected_text that only appears on success.
+5. Read the result. If state is not "completed" with verified true, check with your own tools (screenshot, logs, files) before you continue.
+6. Fix what you found with your own tools, then hand the next small step back to Skydive.
 
 Rules: one task at a time; never put passwords, codes or card numbers in a task; never retry an "uncertain" job without looking first; a task that sends, deletes, pays or publishes waits for the user's approval.`;
 var runShape = {
@@ -39516,7 +39540,7 @@ function createMcpServer(engine, config2) {
     "skydive_run",
     {
       title: "Hand a task to Skydive",
-      description: "Hand one UI task to OpenAI Skydive, which uses the real screen, mouse and keyboard of this Mac. Queues the task, waits up to wait_seconds, and returns the job with its state, verification and next step. Tasks that send, publish, delete, pay or change settings wait for the user's approval. Uses the user's Skydive allowance.",
+      description: "Hand one UI task to OpenAI Skydive, which uses the real screen, mouse and keyboard of this Mac. Types the task into Skydive; the user presses Return there to start it. Queues the task, waits up to wait_seconds, and returns the job with its state, verification and next step. Tasks that send, publish, delete, pay or change settings wait for the user's approval. Uses the user's Skydive allowance.",
       inputSchema: runShape,
       annotations: { destructiveHint: true, openWorldHint: true }
     },
@@ -39627,6 +39651,7 @@ function openApiSpec(serverUrl) {
           "awaiting_approval",
           "waiting_for_desktop",
           "submitting",
+          "awaiting_return",
           "running",
           "verifying",
           "completed",
@@ -39971,7 +39996,7 @@ function helper(command, input2, timeoutMs) {
       if (settled) return;
       settled = true;
       child.kill("SIGKILL");
-      reject(new DriverError(command === "submit" ? "submission_unknown" : "helper_timeout"));
+      reject(new DriverError("helper_timeout"));
     }, timeoutMs);
     child.stdout.on("data", (d) => out += d);
     child.on("error", (err) => {
@@ -39988,7 +40013,7 @@ function helper(command, input2, timeoutMs) {
       try {
         parsed = JSON.parse(out);
       } catch {
-        reject(new DriverError(command === "submit" ? "submission_unknown" : "helper_failed"));
+        reject(new DriverError("helper_failed"));
         return;
       }
       if (typeof parsed.error === "string") reject(new DriverError(parsed.error));
@@ -40009,9 +40034,15 @@ var MacDriver = class {
   async target(q) {
     return await helper("target", q, 6e3);
   }
-  async submit(q) {
-    const input2 = process.env.SKYDIVE_TANDEM_INPUT === "type" ? "type" : "value";
-    return await helper("submit", { text: q.text, pid: q.targetPid, input: input2 }, 2e4);
+  async draft(q) {
+    return await helper("draft", { text: q.text, pid: q.targetPid }, 2e4);
+  }
+  async clearDraft(q) {
+    try {
+      return (await helper("clear", q, 5e3)).cleared === true;
+    } catch {
+      return false;
+    }
   }
   async stop(pid) {
     try {
@@ -40049,17 +40080,18 @@ var PNG = Buffer.from(
 var MockDriver = class {
   constructor(opts2 = {}) {
     this.opts = opts2;
-    this.draft = opts2.draft ?? false;
+    this.draft_ = opts2.draft ?? false;
   }
   opts;
   name = "mock";
   pid = 4242;
   workingUntil = 0;
   working = false;
-  draft;
+  draft_;
   open = false;
   revealed = /* @__PURE__ */ new Set();
   pendingText = null;
+  returnAt = null;
   submitted = [];
   stops = 0;
   appList = [
@@ -40071,6 +40103,14 @@ var MockDriver = class {
   ];
   tick() {
     const outcome = this.opts.outcome ?? "success";
+    if (this.returnAt !== null && outcome !== "no_return" && Date.now() >= this.returnAt) {
+      this.returnAt = null;
+      this.draft_ = false;
+      if (outcome !== "never_start") {
+        this.working = true;
+        this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
+      }
+    }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
       this.working = false;
       if (outcome === "success" && this.pendingText) this.revealed.add(this.pendingText);
@@ -40084,7 +40124,7 @@ var MockDriver = class {
       running: true,
       open: this.open,
       working: this.working,
-      draft: this.draft,
+      draft: this.draft_,
       voice: false,
       editor: true,
       pid: this.pid
@@ -40108,21 +40148,20 @@ var MockDriver = class {
   expectAfterWork(text) {
     this.pendingText = text ?? null;
   }
-  async submit(q) {
+  async draft(q) {
     if (this.working) throw new DriverError("skydive_busy");
-    if (this.draft) throw new DriverError("existing_draft");
+    if (this.draft_) throw new DriverError("existing_draft");
     this.submitted.push(q.text);
     this.open = true;
-    const outcome = this.opts.outcome ?? "success";
-    if (outcome === "uncertain") {
-      this.draft = true;
-      return { submitted: true, pid: this.pid, delivery: "uncertain" };
-    }
-    if (outcome !== "never_start") {
-      this.working = true;
-      this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
-    }
-    return { submitted: true, pid: this.pid, delivery: "draft_cleared" };
+    this.draft_ = true;
+    this.returnAt = Date.now() + (this.opts.returnMs ?? 0);
+    return { pid: this.pid, delivery: "awaiting_return" };
+  }
+  async clearDraft() {
+    const had = this.draft_;
+    this.draft_ = false;
+    this.returnAt = null;
+    return had;
   }
   async stop() {
     this.tick();
@@ -40161,6 +40200,7 @@ function makeEngine(driver = makeDriver()) {
     lock: new DesktopLock(paths.lock),
     approver: macDialogApprover,
     settleMs: num(process.env.SKYDIVE_TANDEM_SETTLE_MS, 1500),
+    returnWaitMs: num(process.env.SKYDIVE_TANDEM_RETURN_WAIT_MS, 10 * 6e4),
     startGraceMs: num(process.env.SKYDIVE_TANDEM_START_GRACE_MS, 1e4),
     journal: paths.journal,
     shotsDir: paths.shots
@@ -40377,6 +40417,7 @@ var icon = {
   awaiting_approval: "\u{1F64B}",
   waiting_for_desktop: "\u23F3",
   submitting: "\u2328\uFE0F ",
+  awaiting_return: "\u23CE ",
   running: "\u{1FA82}",
   verifying: "\u{1F50D}",
   completed: "\u2705",
@@ -40422,6 +40463,7 @@ ${c.bold(`\u{1F9E0} Brain (step ${i + 1})`)}  ${step.brain}`);
     while (!TERMINAL.has(engine.get(job.id).state)) {
       const s = engine.get(job.id).state;
       if (s !== last) {
+        if (s === "awaiting_return" && !mock) console.log(c.yellow("   Press Return in the Skydive field to start."));
         console.log(`   ${icon[s] ?? "\u2022"} ${s.replace(/_/g, " ")} ${c.dim(`+${((Date.now() - started) / 1e3).toFixed(1)}s`)}`);
         last = s;
       }

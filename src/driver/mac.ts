@@ -10,9 +10,9 @@ import { paths } from "../paths.js";
 import {
   DriverError,
   type AppInfo,
+  type DraftResult,
   type SkydiveDriver,
   type SkydiveState,
-  type SubmitResult,
   type TargetInfo,
   type TargetQuery,
 } from "../types.js";
@@ -32,7 +32,7 @@ function helper(command: string, input: object, timeoutMs: number): Promise<Reco
       if (settled) return;
       settled = true;
       child.kill("SIGKILL");
-      reject(new DriverError(command === "submit" ? "submission_unknown" : "helper_timeout"));
+      reject(new DriverError("helper_timeout"));
     }, timeoutMs);
     child.stdout.on("data", (d) => (out += d));
     child.on("error", (err) => {
@@ -49,7 +49,7 @@ function helper(command: string, input: object, timeoutMs: number): Promise<Reco
       try {
         parsed = JSON.parse(out);
       } catch {
-        reject(new DriverError(command === "submit" ? "submission_unknown" : "helper_failed"));
+        reject(new DriverError("helper_failed"));
         return;
       }
       if (typeof parsed.error === "string") reject(new DriverError(parsed.error));
@@ -75,9 +75,16 @@ export class MacDriver implements SkydiveDriver {
     return (await helper("target", q, 6000)) as unknown as TargetInfo;
   }
 
-  async submit(q: { text: string; targetPid: number }): Promise<SubmitResult> {
-    const input = process.env.SKYDIVE_TANDEM_INPUT === "type" ? "type" : "value";
-    return (await helper("submit", { text: q.text, pid: q.targetPid, input }, 20000)) as unknown as SubmitResult;
+  async draft(q: { text: string; targetPid: number }): Promise<DraftResult> {
+    return (await helper("draft", { text: q.text, pid: q.targetPid }, 20000)) as unknown as DraftResult;
+  }
+
+  async clearDraft(q: { pid: number; text: string }): Promise<boolean> {
+    try {
+      return (await helper("clear", q, 5000)).cleared === true;
+    } catch {
+      return false;
+    }
   }
 
   async stop(pid: number): Promise<boolean> {

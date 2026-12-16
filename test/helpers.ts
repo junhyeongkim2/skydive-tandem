@@ -18,6 +18,7 @@ export function setup(mock: MockOptions = {}, extra: { approver?: Approver; lock
     approver: extra.approver,
     pollMs: 20,
     settleMs: 120,
+    returnWaitMs: 800,
     startGraceMs: 600,
     lockWaitMs: 1500,
     journal: join(dir, "jobs.jsonl"),

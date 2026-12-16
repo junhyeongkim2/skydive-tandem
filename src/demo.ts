@@ -22,6 +22,7 @@ const icon: Partial<Record<JobState, string>> = {
   awaiting_approval: "🙋",
   waiting_for_desktop: "⏳",
   submitting: "⌨️ ",
+  awaiting_return: "⏎ ",
   running: "🪂",
   verifying: "🔍",
   completed: "✅",
@@ -76,6 +77,7 @@ async function runSteps(engine: Engine, steps: Step[], mock?: MockDriver) {
     while (!TERMINAL.has(engine.get(job.id)!.state)) {
       const s = engine.get(job.id)!.state;
       if (s !== last) {
+        if (s === "awaiting_return" && !mock) console.log(c.yellow("   Press Return in the Skydive field to start."));
         console.log(`   ${icon[s] ?? "•"} ${s.replace(/_/g, " ")} ${c.dim(`+${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
         last = s;
       }

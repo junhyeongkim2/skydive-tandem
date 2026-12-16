@@ -50,11 +50,34 @@ test("a submit Skydive never starts on is uncertain, not failed or retried", asy
   assert.match(view(done!).next, /Do not resubmit blindly/);
 });
 
-test("a draft left in the field after Return is uncertain", async () => {
-  const { engine } = setup({ outcome: "uncertain" });
+test("a job waits for a person to press Return and says so", async () => {
+  const { engine } = setup({ returnMs: 400 });
+  const job = engine.submit(spec());
+  const waiting = await engine.waitFor(job.id, 200);
+  assert.equal(waiting?.state, "awaiting_return");
+  assert.match(view(waiting!).next, /Press Return/);
+  const done = await engine.waitFor(job.id, 5000);
+  assert.equal(done?.state, "completed");
+  assert.equal(done?.evidence.delivery, "sent");
+});
+
+test("nobody presses Return: nothing runs and the draft is taken back", async () => {
+  const { engine, driver } = setup({ outcome: "no_return" });
   const done = await engine.waitFor(engine.submit(spec()).id, 5000);
-  assert.equal(done?.state, "uncertain");
-  assert.equal(done?.error, "draft_still_in_field");
+  assert.equal(done?.state, "cancelled");
+  assert.equal(done?.error, "return_not_pressed");
+  assert.equal((await driver.status()).draft, false);
+});
+
+test("cancel while waiting for Return takes the draft back", async () => {
+  const { engine, driver } = setup({ outcome: "no_return" });
+  const job = engine.submit(spec());
+  await engine.waitFor(job.id, 150);
+  assert.equal(engine.cancel(job.id), true);
+  const done = await engine.waitFor(job.id, 3000);
+  assert.equal(done?.state, "cancelled");
+  assert.equal(done?.error, "cancelled_before_start");
+  assert.equal((await driver.status()).draft, false);
 });
 
 test("cancel while running presses Stop", async () => {
