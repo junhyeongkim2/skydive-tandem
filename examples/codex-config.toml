@@ -1,0 +1,5 @@
+# ~/.codex/config.toml  (what `codex mcp add` writes, plus a longer tool timeout)
+[mcp_servers.skydive]
+command = "/opt/homebrew/bin/node"
+args = ["/Users/YOU/.skydive-tandem/cli.js", "serve"]
+tool_timeout_sec = 120

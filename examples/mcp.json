@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "skydive": {
+      "command": "/opt/homebrew/bin/node",
+      "args": ["/Users/YOU/.skydive-tandem/cli.js", "serve"],
+      "env": { "SKYDIVE_TANDEM_SCREENSHOT": "1" }
+    }
+  }
+}

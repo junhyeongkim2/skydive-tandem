@@ -1,0 +1,68 @@
+/**
+ * Human approval before a risky task reaches the desktop.
+ *
+ * The calling agent must never be able to approve its own request, so there is no
+ * "approve" tool. A person answers through one of two channels:
+ *
+ * 1. MCP elicitation: the client (Claude Code, for example) shows the question in its own UI.
+ * 2. A native macOS dialog on the Mac that runs Skydive. This is the channel for clients
+ *    without elicitation, and always for requests that arrive over HTTP.
+ */
+import { execFile } from "node:child_process";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { Approver } from "./engine.js";
+
+function describe(req: { task: string; app: string; reasons: string[]; client: string }): string {
+  const why = req.reasons.length ? `\n\nFlagged because it ${req.reasons.join(", ")}.` : "";
+  return `${req.client} wants Skydive to do this in ${req.app}:\n\n“${req.task}”${why}\n\nSkydive will use your screen, mouse and keyboard.`;
+}
+
+/** Native macOS dialog. The text goes in as an argument, never into the script source. */
+export const macDialogApprover: Approver = (req) =>
+  new Promise((resolve) => {
+    if (process.platform !== "darwin") {
+      resolve({ approved: false, via: "no_dialog_on_this_os" });
+      return;
+    }
+    const script = [
+      "on run argv",
+      'set r to display dialog (item 1 of argv) with title "Skydive Tandem: approve this task?" buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution giving up after 120',
+      'if gave up of r then return "timeout"',
+      "return button returned of r",
+      "end run",
+    ];
+    const args = script.flatMap((line) => ["-e", line]).concat(["--", describe(req)]);
+    execFile("/usr/bin/osascript", args, { timeout: 130_000 }, (err, stdout) => {
+      resolve({ approved: !err && stdout.trim() === "Approve", via: "macos_dialog" });
+    });
+  });
+
+export function clientSupportsElicitation(server: Server): boolean {
+  return Boolean(server.getClientCapabilities()?.elicitation);
+}
+
+/** Ask through the MCP client. Anything but an explicit yes is a no. */
+export async function elicitApproval(
+  server: Server,
+  req: { task: string; app: string; reasons: string[]; client: string },
+): Promise<{ approved: boolean; via: string }> {
+  try {
+    const res = await server.elicitInput(
+      {
+        mode: "form",
+        message: describe(req),
+        requestedSchema: {
+          type: "object",
+          properties: {
+            approve: { type: "boolean", title: "Run this on my desktop", default: false },
+          },
+          required: ["approve"],
+        },
+      },
+      { timeout: 180_000 },
+    );
+    return { approved: res.action === "accept" && res.content?.approve === true, via: "mcp_elicitation" };
+  } catch {
+    return { approved: false, via: "mcp_elicitation_failed" };
+  }
+}

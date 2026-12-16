@@ -1,0 +1,48 @@
+{
+  "name": "skydive-tandem",
+  "version": "0.1.0",
+  "description": "Let Claude Code and Codex hand desktop work to OpenAI Skydive and get verified results back. MCP server + ready-to-run recipes.",
+  "type": "module",
+  "bin": {
+    "skydive-tandem": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "native",
+    "recipes",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\nimport { createRequire as __cr } from 'module'; const require = __cr(import.meta.url);\"",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "demo": "node dist/cli.js demo --mock"
+  },
+  "keywords": [
+    "mcp",
+    "skydive",
+    "claude-code",
+    "codex",
+    "computer-use",
+    "openai",
+    "automation",
+    "qa",
+    "fuzzing"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

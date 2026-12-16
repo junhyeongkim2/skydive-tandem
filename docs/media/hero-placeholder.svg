@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300">
+  <rect width="720" height="300" rx="16" fill="#0b1020"/>
+  <text x="40" y="70" fill="#94a3b8" font-family="Menlo, monospace" font-size="16">🧠 Claude Code  builds, plans the attack, reads the crash log</text>
+  <text x="40" y="110" fill="#38bdf8" font-family="Menlo, monospace" font-size="16">🖐  Skydive      taps, types, rotates, backgrounds</text>
+  <text x="40" y="150" fill="#a3e635" font-family="Menlo, monospace" font-size="16">✅ completed · verified · 📸 screenshot</text>
+  <text x="40" y="190" fill="#94a3b8" font-family="Menlo, monospace" font-size="16">🧠 fixes the bug → 🖐 re-tests → ✅</text>
+  <text x="40" y="260" fill="#475569" font-family="Menlo, monospace" font-size="13">GIF coming soon: record with `npx skydive-tandem demo` on a Mac</text>
+</svg>

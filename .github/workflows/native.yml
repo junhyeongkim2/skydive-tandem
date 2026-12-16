@@ -1,0 +1,14 @@
+name: native helper
+on:
+  push:
+    paths: ["native/**", ".github/workflows/native.yml"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Swift helper
+        run: xcrun swiftc -O -o skydive-ax native/SkydiveAX.swift
+      - name: Status runs without permissions
+        run: echo '{}' | ./skydive-ax status

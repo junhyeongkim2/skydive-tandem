@@ -1,0 +1,67 @@
+---
+name: skydive-phone-fuzz-qa
+description: Exploratory fuzz QA of an iOS or Android app in the iOS Simulator or Android Emulator, with Skydive doing the tapping and you collecting crashes, logs and screenshots, fixing bugs and re-testing. Use when the user asks to QA, fuzz, monkey-test or break a mobile app on their Mac.
+---
+
+# Phone fuzz QA in tandem
+
+You write the attacks and read the evidence. Skydive plays the very impatient user.
+
+## 0. Setup (your tools)
+
+- iOS: build and install (`xcodebuild … -destination 'platform=iOS Simulator,name=iPhone 16'`,
+  then `xcrun simctl install booted <App.app>` and `xcrun simctl launch booted <bundle id>`).
+  Target app for Skydive: `com.apple.iphonesimulator`.
+- Android: `emulator -avd <name> &`, `adb install -r app.apk`, `adb shell monkey -p <pkg> 1` to launch.
+  Target for Skydive: the emulator window's app name from `skydive_apps` (often `qemu-system-aarch64`
+  or `Android Emulator`).
+- Start log capture before testing:
+  - iOS: `xcrun simctl spawn booted log stream --level error --predicate 'process == "<App>"' > qa/ios.log &`
+  - Android: `adb logcat -c && adb logcat '*:E' > qa/android.log &`
+- Make a `qa/` folder for the report and screenshots.
+
+## 1. Baseline fuzz (no Skydive needed)
+
+Android: `adb shell monkey -p <pkg> --throttle 50 -v 2000 > qa/monkey.txt` and grep for `CRASH`/`ANR`.
+This is cheap and finds the obvious crashes. Skydive is for what random taps cannot do: reading
+the screen and attacking it on purpose.
+
+## 2. Plan targeted attacks
+
+Read the app's screens from the code. For each screen, write 5–10 attacks, for example:
+- Inputs: empty, 1 char, 300+ chars, emoji and ZWJ sequences (👩‍👩‍👧‍👦), RTL text (مرحبا), SQL/HTML (`'; DROP TABLE`, `<b>`), leading spaces, only whitespace, pasted 5,000 chars.
+- Gestures: double and triple taps on submit, tap during loading, swipe back mid-request, pull to refresh twice.
+- State: rotate, background and reopen, toggle airplane mode (Simulator: Features menu; Emulator: extended controls), dark mode, largest Dynamic Type.
+- Flow: back button at every step, kill and relaunch mid-flow, deep link into the middle.
+
+## 3. Run each attack through Skydive
+
+One attack per `skydive_run`, `screenshot: true`, a short `timeout_seconds` (60), and an
+`expected_text` when the correct behaviour shows text (a validation message, a success toast).
+
+Example:
+```
+skydive_run {
+  "app": "com.apple.iphonesimulator",
+  "task": "In the Simulator, on the Sign up screen, paste a 300-character name with emoji into Name, tap Create account twice quickly, then stop.",
+  "expected_text": "Name is too long",
+  "screenshot": true,
+  "timeout_seconds": 60
+}
+```
+
+After every job:
+1. Check the logs you are capturing for crashes, exceptions, ANRs, red-box errors.
+2. Check the app is still alive (`xcrun simctl spawn booted launchctl list | grep <bundle>` / `adb shell pidof <pkg>`).
+3. Save the screenshot under `qa/` with the attack name.
+4. Record: attack, expected, observed, verified flag, log excerpt.
+
+## 4. Fix and re-test (tandem)
+
+For each failure: find the cause in code, fix it, rebuild, reinstall, and re-run **the same
+attack** through Skydive. Mark it fixed only when the re-run passes.
+
+## 5. Report
+
+Write `qa/REPORT.md`: table of attacks with pass/fail, crashes with stack traces, screenshots,
+fixes made (with commits), and what was not tested. Tell the user how many Skydive jobs ran.
