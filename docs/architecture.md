@@ -26,7 +26,7 @@ recipes/        Agent Skills (SKILL.md) for Claude Code and Codex
    The engine checks this again in preflight (`simulator_changed`).
 2. **Approval.** If needed: MCP elicitation when the client supports it (the user answers in their client), otherwise
    the engine shows a native dialog on the Mac before the job runs. No tool lets an agent approve itself.
-   The form always has a field, because Codex accepts forms without fields by itself.
+   The form always has a field, because Codex accepts forms without fields by itself in some modes.
 3. **Queue and lock.** Jobs run one at a time per server, and the lock file serializes servers (Claude Code and Codex
    each run one). A lock whose owner process died is taken over.
 4. **Preflight.** Accessibility trusted, Skydive signed by OpenAI's team and idle, no leftover draft, exactly one target
