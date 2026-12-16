@@ -10,6 +10,7 @@ import {
   type DraftResult,
   type SkydiveDriver,
   type SkydiveState,
+  type SpeakResult,
   type TargetInfo,
   type TargetQuery,
 } from "../types.js";
@@ -19,7 +20,8 @@ export type MockOutcome =
   | "no_text" // works, but the expected text never appears
   | "stall" // keeps working until stopped
   | "never_start" // Return clears the field, but Skydive never starts
-  | "no_return"; // nobody presses Return
+  | "no_return" // nobody presses Return
+  | "no_hang_up"; // voice: the work succeeds, but Skydive stays on the line
 
 export interface MockOptions {
   workMs?: number;
@@ -45,6 +47,7 @@ export class MockDriver implements SkydiveDriver {
   private draft_: boolean;
   private open = false;
   private revealed = new Set<string>();
+  private voice = false;
   private pendingText: string | null = null;
   private returnAt: number | null = null;
   readonly submitted: string[] = [];
@@ -73,8 +76,9 @@ export class MockDriver implements SkydiveDriver {
       }
     }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
-      this.working = false;
-      if (outcome === "success" && this.pendingText) this.revealed.add(this.pendingText);
+      const stays = this.voice && outcome === "no_hang_up";
+      if (!stays) this.working = this.voice = false;
+      if ((outcome === "success" || stays) && this.pendingText) this.revealed.add(this.pendingText);
     }
   }
 
@@ -87,7 +91,7 @@ export class MockDriver implements SkydiveDriver {
       open: this.open,
       working: this.working,
       draft: this.draft_,
-      voice: false,
+      voice: this.voice,
       editor: true,
       pid: this.pid,
     };
@@ -125,6 +129,15 @@ export class MockDriver implements SkydiveDriver {
     return { pid: this.pid, delivery: "awaiting_return" };
   }
 
+  async speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult> {
+    if (this.working) throw new DriverError("skydive_busy");
+    if (this.draft_) throw new DriverError("existing_draft");
+    this.submitted.push(q.text);
+    this.open = this.working = this.voice = true;
+    this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
+    return { pid: this.pid, delivery: "spoken", micMuted: true };
+  }
+
   async clearDraft(): Promise<boolean> {
     const had = this.draft_;
     this.draft_ = false;
@@ -136,7 +149,7 @@ export class MockDriver implements SkydiveDriver {
     this.tick();
     if (!this.working) return false;
     this.stops++;
-    this.working = false;
+    this.working = this.voice = false;
     return true;
   }
 

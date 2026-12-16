@@ -5,6 +5,7 @@
  * Mac (see lock.ts). A job moves through these states:
  *
  *   queued → awaiting_approval → waiting_for_desktop → submitting → awaiting_return → running → verifying
+ *   (in voice mode, `speaking` takes the place of submitting and awaiting_return)
  *
  * and ends in exactly one of:
  *
@@ -15,8 +16,9 @@
  *   uncertain   The bridge cannot tell whether Skydive received the task. Look before retrying.
  *   rejected    The task was refused by policy or a human declined it.
  *
- * Starting: Skydive ignores Return keys sent by programs, so the bridge writes the task into its
- * field and a person presses Return. The bridge never tries to get around that.
+ * Starting: Skydive ignores Return keys sent by programs. In "return" mode the bridge writes the
+ * task into its field and a person presses Return. In "voice" mode, which the user turns on, the
+ * bridge says the task to Skydive's voice mode, mutes the microphone and waits for it to hang up.
  *
  * Completion detection: Skydive shows a working indicator and an enabled Stop button while it
  * runs. The engine polls that state, requires it to have been seen at least once, and then
@@ -26,8 +28,8 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DesktopLock } from "./lock.js";
-import { wrapTask } from "./policy.js";
-import { DriverError, type SkydiveDriver, type TargetInfo } from "./types.js";
+import { MAX_SPOKEN_CHARS, spokenTask, wrapTask } from "./policy.js";
+import { DriverError, type InputMode, type SkydiveDriver, type TargetInfo } from "./types.js";
 
 export type JobState =
   | "queued"
@@ -35,6 +37,7 @@ export type JobState =
   | "waiting_for_desktop"
   | "submitting"
   | "awaiting_return"
+  | "speaking"
   | "running"
   | "verifying"
   | "completed"
@@ -94,8 +97,10 @@ export interface Job extends JobSpec {
   stopped?: boolean;
   screenshotPath?: string;
   evidence: {
-    /** awaiting_return, then sent once the person pressed Return. */
+    /** awaiting_return, then sent once the person pressed Return. spoken in voice mode. */
     delivery?: string;
+    /** Voice mode: the microphone was muted right after the task. */
+    micMuted?: boolean;
     workingSeen: boolean;
     workingMs: number;
     settledMs?: number;
@@ -116,6 +121,10 @@ export interface EngineOptions {
   lock: DesktopLock;
   /** Asks a human for jobs whose approval is still pending when they start. */
   approver?: Approver;
+  /** Read at the start of every job, so a change applies without restarting the client. */
+  input?: () => InputMode;
+  /** Voice: how long Skydive may stay on the line once the expected text is visible. */
+  hangUpGraceMs?: number;
   pollMs?: number;
   /** How long Skydive must stay idle after working before the job counts as finished. */
   settleMs?: number;
@@ -152,6 +161,8 @@ export class Engine {
 
   constructor(opts: EngineOptions) {
     this.opts = {
+      input: () => "return",
+      hangUpGraceMs: 8000,
       pollMs: 250,
       settleMs: 1500,
       returnWaitMs: 10 * 60_000,
@@ -317,20 +328,25 @@ export class Engine {
       if (job.expectedText && target.match) throw new Fail("failed", "expected_text_already_present");
       if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start");
 
-      // 4. Write the task into Skydive and wait for a person to press Return.
-      job.prompt = wrapTask(job.task, target.name, job.approval.status === "approved");
-      this.record(job, "submitting");
-      const sent = await driver.draft({ text: job.prompt, targetPid: target.pid });
-      job.evidence.delivery = sent.delivery;
-      skydivePid = sent.pid;
-      this.record(job, "awaiting_return");
-      await this.awaitReturn(job, sent.pid, signal);
+      // 4. Say the task, or write it into Skydive and wait for a person to press Return.
+      const approved = job.approval.status === "approved";
+      if (this.opts.input() === "voice") {
+        skydivePid = await this.speak(job, target, approved, st.pid, signal);
+      } else {
+        job.prompt = wrapTask(job.task, target.name, approved);
+        this.record(job, "submitting");
+        const sent = await driver.draft({ text: job.prompt, targetPid: target.pid });
+        job.evidence.delivery = sent.delivery;
+        skydivePid = sent.pid;
+        this.record(job, "awaiting_return");
+        await this.awaitReturn(job, sent.pid, signal);
+        job.evidence.delivery = "sent";
+      }
       job.submittedAt = Date.now();
-      job.evidence.delivery = "sent";
       this.record(job, "running");
 
       // 5. Watch until done, stopped or timed out.
-      await this.monitor(job, sent.pid, signal);
+      await this.monitor(job, skydivePid, signal);
 
       // 6. Verify.
       {
@@ -360,7 +376,12 @@ export class Engine {
           /* screenshots are optional */
         }
       }
-      if (skydivePid !== undefined && !wasOpen && job.evidence.workingSeen && outcome[0] !== "uncertain") {
+      const spoken = job.evidence.delivery === "spoken";
+      // Never leave voice mode on behind a finished job.
+      if (spoken && skydivePid !== undefined && (await driver.status().catch(() => null))?.voice) {
+        await driver.stop(skydivePid).catch(() => false);
+      }
+      if (skydivePid !== undefined && !wasOpen && (spoken || job.evidence.workingSeen) && outcome[0] !== "uncertain") {
         await driver.hide(skydivePid).catch(() => false);
       }
       if (locked) lock.release(job.id);
@@ -379,6 +400,33 @@ export class Engine {
       if (quiet >= 2) return true;
     }
     return false;
+  }
+
+  /** Say the task to Skydive. Resolves Skydive's pid once it has heard all of it. */
+  private async speak(job: Job, target: TargetInfo, approved: boolean, pid: number | undefined, signal: AbortSignal) {
+    const { driver } = this.opts;
+    job.prompt = spokenTask(job.task, target.name, approved);
+    if (job.prompt.length > MAX_SPOKEN_CHARS) throw new Fail("failed", "task_too_long_to_speak");
+    this.record(job, "speaking");
+    try {
+      const sent = await driver.speak({ text: job.prompt, targetPid: target.pid, signal });
+      job.evidence.delivery = sent.delivery;
+      job.evidence.micMuted = sent.micMuted;
+      return sent.pid;
+    } catch (err) {
+      const code = err instanceof DriverError ? err.code : "speech_failed";
+      if (signal.aborted && code === "interrupted_before_speaking") throw new Fail("cancelled", "cancelled_before_start");
+      if (["interrupted_while_speaking", "voice_ended_early", "speech_failed", "helper_timeout", "helper_failed"].includes(code)) {
+        // Skydive heard part of the task and may be acting on it.
+        const stopped = pid !== undefined && (await this.stopAndConfirm(pid));
+        if (signal.aborted) {
+          job.stopped = stopped;
+          throw new Fail("cancelled", "cancelled_while_speaking");
+        }
+        throw new Fail("uncertain", code, "Skydive may have heard part of the task.");
+      }
+      throw err;
+    }
   }
 
   /** Resolves once the draft has left Skydive's field. Takes the draft back on cancel or timeout. */
@@ -405,19 +453,22 @@ export class Engine {
     const deadline = submittedAt + job.timeoutSeconds * 1000;
     let idleSince: number | null = null;
     let workingFrom: number | null = null;
+    const spoken = job.evidence.delivery === "spoken";
+    let foundAt: number | null = null;
 
     for (;;) {
       const s = await driver.status();
       const now = Date.now();
       if (s.pid !== undefined && s.pid !== pid) throw new Fail("failed", "session_changed", "Skydive restarted during the task.");
-      if (s.voice) throw new Fail("failed", "manual_takeover", "Someone started talking to Skydive.");
+      if (s.voice && !spoken) throw new Fail("failed", "manual_takeover", "Someone started talking to Skydive.");
       if (s.draft && job.evidence.workingSeen) throw new Fail("failed", "manual_takeover", "Someone typed into Skydive.");
 
       if (s.working) {
         job.evidence.workingSeen = true;
         workingFrom ??= now;
         idleSince = null;
-      } else if (job.evidence.workingSeen) {
+      } else if (job.evidence.workingSeen || spoken) {
+        // A short spoken task can be over before the first poll: Skydive has already hung up.
         if (workingFrom !== null) {
           job.evidence.workingMs += now - workingFrom;
           workingFrom = null;
@@ -432,12 +483,22 @@ export class Engine {
         throw new Fail("timeout", "timeout", warn ?? (s.working ? undefined : "Skydive never went idle in a way the bridge could confirm."));
       }
 
+      // Skydive usually hangs up by itself. If the result is there and it has not, hang up for it.
+      if (spoken && s.voice && job.expectedText && now < deadline) {
+        const seen = await driver.target({ app: job.app, pid: job.target!.pid, expected: job.expectedText });
+        foundAt = seen.match ? (foundAt ?? now) : null;
+        if (foundAt !== null && now - foundAt >= this.opts.hangUpGraceMs) {
+          if (await this.stopAndConfirm(pid)) return;
+          throw new Fail("uncertain", "cannot_hang_up", "Skydive's voice mode may still be on. Turn it off in Skydive.");
+        }
+      }
+
       if (idleSince !== null && now - idleSince >= settleMs) {
         job.evidence.settledMs = now - idleSince;
         return;
       }
 
-      if (!job.evidence.workingSeen && now - submittedAt >= startGraceMs) {
+      if (!job.evidence.workingSeen && !spoken && now - submittedAt >= startGraceMs) {
         throw new Fail(
           "uncertain",
           "never_started",
@@ -473,6 +534,7 @@ export function view(job: Job) {
     },
     evidence: {
       delivery: job.evidence.delivery,
+      mic_muted: job.evidence.micMuted,
       working_seen: job.evidence.workingSeen,
       working_ms: job.evidence.workingMs,
       settled_ms: job.evidence.settledMs,
@@ -493,6 +555,7 @@ export function nextStep(job: Job): string {
     case "awaiting_approval":
     case "waiting_for_desktop":
     case "submitting":
+    case "speaking":
     case "running":
     case "verifying":
       return `Still ${job.state.replace(/_/g, " ")}. Call skydive_result with job_id "${job.id}" to keep waiting, or skydive_cancel to stop it.`;
@@ -537,6 +600,18 @@ function failHint(code?: string): string {
       return "expected_text is already on screen, so it cannot prove success. Pick text that only appears after the task.";
     case "desktop_busy":
       return "Another agent is using Skydive. Try again when it finishes.";
+    case "task_too_long_to_speak":
+      return "Too long to say out loud. Split it into smaller tasks.";
+    case "no_speaker":
+    case "speaker_muted":
+    case "speaker_too_quiet":
+      return "Skydive hears the task through the Mac's speaker. Ask the user to turn the sound up, then retry.";
+    case "headphones_connected":
+      return "Skydive cannot hear a task played into headphones. Ask the user to switch the sound output to the Mac's speakers.";
+    case "voice_unavailable":
+      return "Skydive's voice mode did not start. Ask the user to try the microphone button in Skydive once.";
+    case "skydive_not_running":
+      return "Ask the user to open Skydive from the ChatGPT app, then retry.";
     case "voice_active":
       return "Skydive's voice mode is on. Ask the user to turn it off (Session > Stop Voice), then retry.";
     case "manual_takeover":

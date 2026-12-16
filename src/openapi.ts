@@ -12,6 +12,7 @@ export function openApiSpec(serverUrl: string) {
           "waiting_for_desktop",
           "submitting",
           "awaiting_return",
+          "speaking",
           "running",
           "verifying",
           "completed",

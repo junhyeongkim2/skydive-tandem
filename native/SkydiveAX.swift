@@ -3,9 +3,11 @@
 // It talks to the official Skydive app through the macOS Accessibility API. One command per
 // run: JSON in on stdin, JSON out on stdout. It never reads the screen contents, never uses the
 // clipboard, never sends keystrokes or clicks, and refuses to write into anything that is not
-// signed by OpenAI. Skydive only accepts a real Return key, so a person starts every task.
+// signed by OpenAI. Skydive ignores Return keys sent by programs, so a task starts in one of two
+// ways: `draft` writes it and a person presses Return, or `speak` says it out loud to Skydive's
+// own voice mode and mutes the microphone right after.
 //
-// Commands: status, apps, target, draft, clear, stop, hide
+// Commands: status, apps, target, draft, clear, speak, stop, hide
 //
 // Derived from src/SkyAX.swift in 1510207073/skydive-bridge (MIT License, Copyright (c) 2026
 // 1510207073 and Skydive Bridge contributors), with lessons from gulbaki/skydive-mcp
@@ -13,6 +15,8 @@
 
 import AppKit
 import ApplicationServices
+import AudioToolbox
+import CoreAudio
 import Security
 
 typealias Record = [String: Any]
@@ -225,6 +229,19 @@ func panelState(_ app: NSRunningApplication) -> Record {
   ]
 }
 
+/// Turn voice mode off. Returns whether it was on and is off now.
+@discardableResult
+func stopVoice(_ root: AXUIElement) -> Bool {
+  var pressed = false
+  for _ in 0..<12 {
+    guard let item = sessionItem(root, "Stop Voice") else { return pressed }
+    press(item)
+    pressed = true
+    pause(0.25)
+  }
+  return false
+}
+
 // MARK: - Commands
 
 if command == "status" {
@@ -298,9 +315,13 @@ if command == "stop" {
   }
   let root = appRoot(app)
   let window = launcher(root)
+  let stoppedVoice = stopVoice(root)
   guard isWorking(root, window, draft: false),
     let button = sessionItem(root, "Stop Skydive") ?? window.flatMap(stopButton)
-  else { fail("no_active_task") }
+  else {
+    if stoppedVoice { finish(["stop_pressed": true]) }
+    fail("no_active_task")
+  }
   guard press(button) else { fail("stop_failed") }
   finish(["stop_pressed": true])
 }
@@ -328,6 +349,144 @@ if command == "clear" {
   else { finish(["cleared": false]) }
   let ok = AXUIElementSetAttributeValue(field, "AXValue" as CFString, "" as CFString) == .success
   finish(["cleared": ok])
+}
+
+// MARK: - Speaking a task
+
+func audio<T: BitwiseCopyable>(
+  _ device: AudioObjectID, _ selector: AudioObjectPropertySelector,
+  _ scope: AudioObjectPropertyScope, _ value: T
+) -> T? {
+  var address = AudioObjectPropertyAddress(
+    mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+  var result = value
+  var size = UInt32(MemoryLayout<T>.size)
+  guard AudioObjectHasProperty(device, &address),
+    AudioObjectGetPropertyData(device, &address, 0, nil, &size, &result) == noErr
+  else { return nil }
+  return result
+}
+
+/// Skydive hears the task through the microphone, so it has to come out of a speaker.
+func speakerProblem() -> String? {
+  let system = AudioObjectID(kAudioObjectSystemObject)
+  guard
+    let device = audio(
+      system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+      AudioObjectID(0)), device != 0
+  else { return "no_speaker" }
+  let output = kAudioObjectPropertyScopeOutput
+  if audio(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1 { return "speaker_muted" }
+  if let volume = audio(
+    device, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, output, Float32(0)),
+    volume < 0.25
+  {
+    return "speaker_too_quiet"
+  }
+  let headphones: UInt32 = 0x6864_706E  // 'hdpn'
+  let transport = audio(
+    device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0))
+  if audio(device, kAudioDevicePropertyDataSource, output, UInt32(0)) == headphones
+    || transport == kAudioDeviceTransportTypeBluetooth
+    || transport == kAudioDeviceTransportTypeBluetoothLE
+  {
+    return "headphones_connected"
+  }
+  return nil
+}
+
+func speakingVoice(_ text: String) -> String {
+  if let chosen = environment["SKYDIVE_TANDEM_SAY_VOICE"], !chosen.isEmpty { return chosen }
+  func has(_ range: String) -> Bool { text.range(of: range, options: .regularExpression) != nil }
+  if has("[\\uAC00-\\uD7A3]") { return "Yuna" }
+  if has("[\\u3040-\\u30FF]") { return "Kyoko" }
+  if has("[\\u4E00-\\u9FFF]") { return "Tingting" }
+  return "Samantha"
+}
+
+var interrupted: sig_atomic_t = 0
+
+if command == "speak" {
+  guard let text = input["text"] as? String, !text.isEmpty, text.utf16.count <= 1000,
+    !text.contains("[["),  // [[...]] is a command to the speech synthesizer
+    let target = input["pid"] as? Int32
+  else { fail("invalid_request") }
+  guard installed else { fail("skydive_not_installed") }
+  guard let app = current() else { fail("skydive_not_running") }
+  let before = panelState(app)
+  if before["working"] as? Bool == true || before["voice"] as? Bool == true { fail("skydive_busy") }
+  if before["draft"] as? Bool == true { fail("existing_draft") }
+  if let problem = speakerProblem() { fail(problem) }
+  guard foreground() == target else { fail("target_not_foreground") }
+
+  signal(SIGTERM) { _ in interrupted = 1 }
+  signal(SIGINT) { _ in interrupted = 1 }
+  let root = appRoot(app)
+  guard let start = sessionItem(root, "Start Voice"), press(start) else { fail("voice_unavailable") }
+  func abandon(_ code: String) -> Never {
+    stopVoice(root)
+    fail(code)
+  }
+
+  // Speak only once Skydive says it is listening.
+  func listening() -> Bool {
+    guard let window = launcher(root) else { return false }
+    return walk(window) { string($0, "AXValue") == "Listening" } != nil
+  }
+  var ready = false
+  for _ in 0..<100 where !ready {
+    if interrupted != 0 { abandon("interrupted_before_speaking") }
+    ready = listening()
+    pause(0.1)
+  }
+  guard ready else { abandon("voice_unavailable") }
+  pause(0.6)
+  guard foreground() == target else { abandon("target_not_foreground") }
+
+  // The text goes in on stdin, so it is not visible in the process list.
+  let volume = min(max(Double(environment["SKYDIVE_TANDEM_SAY_VOLUME"] ?? "") ?? 0.6, 0.1), 1)
+  let speech = Process()
+  let pipe = Pipe()
+  speech.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+  speech.arguments = ["-v", speakingVoice(text), "-r", "175", "-f", "-"]
+  speech.standardInput = pipe
+  do { try speech.run() } catch { abandon("speech_failed") }
+  pipe.fileHandleForWriting.write("[[volm \(volume)]] \(text)".data(using: .utf8)!)
+  try? pipe.fileHandleForWriting.close()
+  let began = Date()
+  while speech.isRunning {
+    pause(0.1)
+    if interrupted != 0 {
+      speech.terminate()
+      abandon("interrupted_while_speaking")
+    }
+    // Skydive left voice mode before it heard everything.
+    if sessionItem(root, "Stop Voice") == nil {
+      speech.terminate()
+      abandon("voice_ended_early")
+    }
+  }
+  guard speech.terminationStatus == 0, Date().timeIntervalSince(began) > 0.5 else {
+    abandon("speech_failed")
+  }
+
+  // Close the microphone: Skydive should hear the task, not the room.
+  pause(0.3)
+  var muted = false
+  for _ in 0..<10 where !muted {
+    guard sessionItem(root, "Stop Voice") != nil else { muted = true; break }
+    if let window = launcher(root),
+      let mute = walk(window, { names($0).contains("Mute microphone") }), press(mute)
+    {
+      pause(0.2)
+      muted = launcher(root).map { w in
+        walk(w) { names($0).contains("Mute microphone") } == nil
+      } ?? false
+    } else {
+      pause(0.15)
+    }
+  }
+  finish(["pid": app.processIdentifier, "delivery": "spoken", "mic_muted": muted])
 }
 
 guard command == "draft" else { fail("unknown_command") }

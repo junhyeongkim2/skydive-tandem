@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHttpServer, loadOrCreateToken } from "./http.js";
+import { inputMode, setInputMode } from "./config.js";
 import { DesktopLock } from "./lock.js";
 import { paths } from "./paths.js";
 import { makeConfig, makeDriver, makeEngine } from "./runtime.js";
@@ -25,7 +26,8 @@ const opts = (flag: string) => argv.flatMap((a, i) => (a === flag && argv[i + 1]
 const HELP = `${c.bold("🪂 skydive-tandem")} ${VERSION}
 Hand desktop work from Claude Code, Codex or any AI assistant to OpenAI Skydive.
 
-  setup            Install for Claude Code + Codex on this Mac (asks first)
+  setup            Install for Claude Code + Codex on this Mac (asks first; --voice: hands-free)
+  input [mode]     Show or set how tasks start: return (you press it) or voice (hands-free)
   doctor           Check permissions, Skydive and registrations
   demo [--mock]    Watch the tandem loop (--mock runs on any OS)
   serve            MCP server over stdio (what Claude Code / Codex run)
@@ -87,6 +89,7 @@ async function doctor(): Promise<number> {
         line(s.running || null, "Skydive running", s.running ? "" : "starts with the first task");
         if (s.running) line(!s.working && !s.draft && !s.voice, "Skydive idle", s.draft ? "clear the text in its field" : "");
       }
+      line(null, `Tasks start by ${inputMode() === "voice" ? "voice (hands-free)" : "you pressing Return"}`, "change with: input voice | input return");
       if (!s.trusted || !s.installed) bad++;
     } catch (err) {
       line(false, "Helper status", (err as { code?: string }).code ?? String(err));
@@ -121,7 +124,24 @@ async function main(): Promise<number> {
         codex: !has("--no-codex"),
         skills: !has("--no-skills"),
         force: has("--force"),
+        voice: has("--voice"),
       });
+    case "input": {
+      const mode = argv[1];
+      if (mode !== undefined) {
+        if (mode !== "voice" && mode !== "return") {
+          console.log('Use "input voice" or "input return".');
+          return 1;
+        }
+        setInputMode(mode);
+      }
+      console.log(
+        inputMode() === "voice"
+          ? "voice: the Mac says each task to Skydive out loud and mutes the microphone right after."
+          : "return: you press Return in Skydive to start each task.",
+      );
+      return 0;
+    }
     case "uninstall":
       return uninstall({ dryRun: has("--dry-run"), purge: has("--purge") });
     case "doctor":

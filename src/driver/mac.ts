@@ -13,13 +13,14 @@ import {
   type DraftResult,
   type SkydiveDriver,
   type SkydiveState,
+  type SpeakResult,
   type TargetInfo,
   type TargetQuery,
 } from "../types.js";
 
 const run = promisify(execFile);
 
-function helper(command: string, input: object, timeoutMs: number): Promise<Record<string, unknown>> {
+function helper(command: string, input: object, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const bin = paths.helper;
   if (!existsSync(bin)) {
     return Promise.reject(new DriverError("helper_missing", `Native helper not found at ${bin}. Run: skydive-tandem setup`));
@@ -28,6 +29,10 @@ function helper(command: string, input: object, timeoutMs: number): Promise<Reco
     const child = spawn(bin, [command], { stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let settled = false;
+    // SIGTERM lets the helper stop speaking and turn the microphone off before it exits.
+    const onAbort = () => child.kill("SIGTERM");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.on("close", () => signal?.removeEventListener("abort", onAbort));
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -85,6 +90,13 @@ export class MacDriver implements SkydiveDriver {
     } catch {
       return false;
     }
+  }
+
+  async speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult> {
+    // Connecting takes up to 10 s; speech runs at roughly 12 characters a second.
+    const timeout = 30_000 + q.text.length * 200;
+    const r = await helper("speak", { text: q.text, pid: q.targetPid }, timeout, q.signal);
+    return { pid: r.pid as number, delivery: "spoken", micMuted: r.mic_muted === true };
   }
 
   async stop(pid: number): Promise<boolean> {

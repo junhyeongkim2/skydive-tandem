@@ -42,6 +42,21 @@ export interface DraftResult {
   delivery: "awaiting_return";
 }
 
+export interface SpeakResult {
+  /** Skydive's pid. */
+  pid: number;
+  /** The task was said out loud to Skydive's voice mode. Skydive hangs up when it is done. */
+  delivery: "spoken";
+  /** The microphone was muted right after the task. */
+  micMuted: boolean;
+}
+
+/**
+ * How a task reaches Skydive. `return`: the bridge types it and a person presses Return.
+ * `voice`: the bridge says it to Skydive's voice mode, hands-free.
+ */
+export type InputMode = "return" | "voice";
+
 export interface TargetQuery {
   /** Bundle id (com.apple.calculator) or app name (Calculator). */
   app: string;
@@ -59,7 +74,9 @@ export interface SkydiveDriver {
   draft(q: { text: string; targetPid: number }): Promise<DraftResult>;
   /** Remove a draft nobody sent. Only removes exactly this text. */
   clearDraft(q: { pid: number; text: string }): Promise<boolean>;
-  /** Press Stop in Skydive. Resolves true when the press went through. */
+  /** Say the task to Skydive's voice mode, then mute the microphone. */
+  speak(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SpeakResult>;
+  /** Turn voice off and press Stop in Skydive. Resolves true when the press went through. */
   stop(skydivePid: number): Promise<boolean>;
   /** Hide the composer when it was closed before the job. */
   hide(skydivePid: number): Promise<boolean>;
