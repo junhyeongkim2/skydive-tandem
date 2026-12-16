@@ -9,7 +9,7 @@ import { DesktopLock } from "./lock.js";
 import { paths } from "./paths.js";
 import { makeConfig, makeDriver, makeEngine } from "./runtime.js";
 import { createMcpServer } from "./server.js";
-import { color as c, onPath, setup, uninstall, SERVER_NAME } from "./setup.js";
+import { BUNDLED_SKYDIVE, codexCommand, color as c, onPath, setup, uninstall, SERVER_NAME } from "./setup.js";
 import { demo } from "./demo.js";
 import { VERSION } from "./version.js";
 
@@ -78,21 +78,30 @@ async function doctor(): Promise<number> {
     try {
       const s = await makeDriver().status();
       line(s.trusted, "Accessibility permission", s.trusted ? "" : "System Settings → Privacy & Security → Accessibility → your terminal app");
-      line(s.installed, "Skydive app found and signed by OpenAI");
-      line(s.running, "Skydive running", s.running ? "" : "open it once from the ChatGPT app");
-      line(!s.working && !s.draft && !s.voice, "Skydive idle", s.draft ? "clear the text in its field" : "");
+      const hint = existsSync(BUNDLED_SKYDIVE)
+        ? "it is in your ChatGPT app but not set up yet: open Skydive from ChatGPT and finish its first-run steps"
+        : "update the ChatGPT app, then open Skydive from it once";
+      line(s.installed, "Skydive app found and signed by OpenAI", s.installed ? "" : hint);
+      if (s.installed) {
+        // Not running is fine: the bridge opens Skydive when it submits a task.
+        line(s.running || null, "Skydive running", s.running ? "" : "starts with the first task");
+        if (s.running) line(!s.working && !s.draft && !s.voice, "Skydive idle", s.draft ? "clear the text in its field" : "");
+      }
       if (!s.trusted || !s.installed) bad++;
     } catch (err) {
       line(false, "Helper status", (err as { code?: string }).code ?? String(err));
       bad++;
     }
   } else bad++;
-  for (const [name, args] of [
-    ["claude", ["mcp", "get", SERVER_NAME]],
-    ["codex", ["mcp", "get", SERVER_NAME]],
+  for (const [label, bin] of [
+    ["Claude Code", onPath("claude") ? "claude" : null],
+    ["Codex", codexCommand()],
   ] as const) {
-    if (!onPath(name)) line(null, `${name === "claude" ? "Claude Code" : "Codex"} not on PATH`);
-    else line(spawnSync(name, [...args], { stdio: "ignore" }).status === 0, `${name === "claude" ? "Claude Code" : "Codex"} has "${SERVER_NAME}"`);
+    if (!bin) line(null, `${label} not found`);
+    else {
+      const ok = spawnSync(bin, ["mcp", "get", SERVER_NAME], { stdio: "ignore" }).status === 0;
+      line(ok, `${label} has "${SERVER_NAME}"`, ok ? "" : "run setup again");
+    }
   }
   const holder = new DesktopLock(paths.lock).read();
   line(!holder, "Desktop lock free", holder ? `held by ${holder.client} (pid ${holder.pid}) since ${holder.since}` : "");

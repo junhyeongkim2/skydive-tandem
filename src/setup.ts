@@ -9,9 +9,9 @@
  * Nothing is sent anywhere. `skydive-tandem uninstall` reverses steps 3 and 4.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, copyFileSync, chmodSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, copyFileSync, chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { paths } from "./paths.js";
@@ -36,6 +36,45 @@ export function packageRoot(): string {
 
 export function onPath(cmd: string): boolean {
   return spawnSync("/bin/sh", ["-c", `command -v ${cmd}`], { stdio: "ignore" }).status === 0;
+}
+
+const CHATGPT_RESOURCES = "/Applications/ChatGPT.app/Contents/Resources";
+
+/** The Skydive copy that ships inside the ChatGPT app. It is only usable after the user turns Skydive on. */
+export const BUNDLED_SKYDIVE = join(CHATGPT_RESOURCES, "Skydive.app");
+
+/**
+ * The Codex CLI to use: the one on PATH, or the one inside the ChatGPT app. Everyone with
+ * Skydive has the second one, usually without a `codex` on PATH.
+ */
+export function codexCommand(bundled = join(CHATGPT_RESOURCES, "codex-cli", "bin", "codex")): string | null {
+  if (onPath("codex")) return "codex";
+  return existsSync(bundled) ? bundled : null;
+}
+
+/**
+ * A node path that survives upgrades. process.execPath is the resolved binary, which for Homebrew
+ * is /opt/homebrew/Cellar/node/<version>/bin/node and disappears on `brew upgrade`. Prefer a
+ * `node` on PATH that is the same binary.
+ */
+export function stableNode(exec = process.execPath, path = process.env.PATH ?? ""): string {
+  let real: string;
+  try {
+    real = realpathSync(exec);
+  } catch {
+    return exec;
+  }
+  if (!/\/Cellar\//.test(real)) return exec;
+  for (const dir of path.split(delimiter)) {
+    if (!dir.startsWith("/") || /\/Cellar\//.test(dir)) continue;
+    const candidate = join(dir, "node");
+    try {
+      if (realpathSync(candidate) === real) return candidate;
+    } catch {
+      /* no node here */
+    }
+  }
+  return exec;
 }
 
 function sh(cmd: string, args: string[], dry: boolean, quiet = false): boolean {
@@ -69,10 +108,10 @@ export async function setup(flags: SetupFlags): Promise<number> {
     console.log(`Try the flow anyway with a simulated Skydive:  ${c.cyan("npx skydive-tandem demo --mock")}\n`);
     return 1;
   }
-  const node = process.execPath;
+  const node = stableNode();
   const cli = paths.cli;
   const claude = flags.claude && onPath("claude");
-  const codex = flags.codex && onPath("codex");
+  const codex = flags.codex ? codexCommand() : null;
   const recipes = flags.skills ? recipeNames(root) : [];
   const skillDirs = [
     ...(claude || existsSync(join(homedir(), ".claude")) ? [join(homedir(), ".claude", "skills")] : []),
@@ -105,6 +144,9 @@ export async function setup(flags: SetupFlags): Promise<number> {
     const self = fileURLToPath(import.meta.url);
     if (resolve(self) !== resolve(cli)) copyFileSync(self, cli);
     chmodSync(cli, 0o755);
+    // cli.js is an ES module. Without this, node asks the nearest package.json above, and a
+    // CommonJS one in the home folder would stop the server from starting.
+    writeFileSync(join(paths.home, "package.json"), '{ "private": true, "type": "module" }\n');
     for (const dir of ["native", "recipes"]) {
       if (resolve(root, dir) !== resolve(paths.home, dir)) cpSync(join(root, dir), join(paths.home, dir), { recursive: true });
     }
@@ -155,12 +197,12 @@ export async function setup(flags: SetupFlags): Promise<number> {
     console.log(ok ? c.green("  ✓ Claude Code") : c.red("  ✗ Claude Code registration failed"));
   }
   if (codex) {
-    sh("codex", ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
-    const ok = sh("codex", ["mcp", "add", SERVER_NAME, "--", node, cli, "serve"], flags.dryRun);
+    sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
+    const ok = sh(codex, ["mcp", "add", SERVER_NAME, "--", node, cli, "serve"], flags.dryRun);
     console.log(ok ? c.green("  ✓ Codex") : c.red("  ✗ Codex registration failed"));
   }
   if (!claude && !codex) {
-    console.log(c.yellow("  No Claude Code or Codex on PATH. Add this to any MCP client:"));
+    console.log(c.yellow("  No Claude Code or Codex found. Add this to any MCP client:"));
     console.log(manualConfig(node, cli));
   }
 
@@ -181,7 +223,8 @@ export function manualConfig(node: string, cli: string): string {
 export async function uninstall(flags: { dryRun: boolean; purge: boolean }): Promise<number> {
   const root = packageRoot();
   if (onPath("claude")) sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
-  if (onPath("codex")) sh("codex", ["mcp", "remove", SERVER_NAME], flags.dryRun);
+  const codex = codexCommand();
+  if (codex) sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
   for (const base of [join(homedir(), ".claude", "skills"), join(homedir(), ".agents", "skills")]) {
     for (const name of recipeNames(root)) {
       const dir = join(base, name);

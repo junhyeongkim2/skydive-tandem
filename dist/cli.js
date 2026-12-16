@@ -9373,8 +9373,8 @@ function emoji() {
 }
 var ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/;
 var ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
-var mac = (delimiter) => {
-  const escapedDelim = escapeRegex(delimiter ?? ":");
+var mac = (delimiter2) => {
+  const escapedDelim = escapeRegex(delimiter2 ?? ":");
   return new RegExp(`^(?:[0-9A-F]{2}${escapedDelim}){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}${escapedDelim}){5}[0-9a-f]{2}$`);
 };
 var cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
@@ -40180,9 +40180,9 @@ function makeConfig(origin) {
 
 // src/setup.ts
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readdirSync, rmSync, copyFileSync, chmodSync } from "node:fs";
+import { cpSync, existsSync as existsSync3, mkdirSync as mkdirSync4, readdirSync, realpathSync, rmSync, copyFileSync, chmodSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname4, join as join3, resolve } from "node:path";
+import { delimiter, dirname as dirname4, join as join3, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 var SERVER_NAME = "skydive";
@@ -40200,6 +40200,30 @@ function packageRoot() {
 }
 function onPath(cmd2) {
   return spawnSync("/bin/sh", ["-c", `command -v ${cmd2}`], { stdio: "ignore" }).status === 0;
+}
+var CHATGPT_RESOURCES = "/Applications/ChatGPT.app/Contents/Resources";
+var BUNDLED_SKYDIVE = join3(CHATGPT_RESOURCES, "Skydive.app");
+function codexCommand(bundled = join3(CHATGPT_RESOURCES, "codex-cli", "bin", "codex")) {
+  if (onPath("codex")) return "codex";
+  return existsSync3(bundled) ? bundled : null;
+}
+function stableNode(exec = process.execPath, path = process.env.PATH ?? "") {
+  let real;
+  try {
+    real = realpathSync(exec);
+  } catch {
+    return exec;
+  }
+  if (!/\/Cellar\//.test(real)) return exec;
+  for (const dir of path.split(delimiter)) {
+    if (!dir.startsWith("/") || /\/Cellar\//.test(dir)) continue;
+    const candidate = join3(dir, "node");
+    try {
+      if (realpathSync(candidate) === real) return candidate;
+    } catch {
+    }
+  }
+  return exec;
 }
 function sh(cmd2, args, dry, quiet = false) {
   console.log(c.dim(`  $ ${[cmd2, ...args].map((a) => /\s/.test(a) ? JSON.stringify(a) : a).join(" ")}`));
@@ -40222,10 +40246,10 @@ async function setup(flags) {
 `);
     return 1;
   }
-  const node2 = process.execPath;
+  const node2 = stableNode();
   const cli = paths.cli;
   const claude = flags.claude && onPath("claude");
-  const codex = flags.codex && onPath("codex");
+  const codex = flags.codex ? codexCommand() : null;
   const recipes = flags.skills ? recipeNames(root) : [];
   const skillDirs = [
     ...claude || existsSync3(join3(homedir2(), ".claude")) ? [join3(homedir2(), ".claude", "skills")] : [],
@@ -40254,6 +40278,7 @@ async function setup(flags) {
     const self = fileURLToPath(import.meta.url);
     if (resolve(self) !== resolve(cli)) copyFileSync(self, cli);
     chmodSync(cli, 493);
+    writeFileSync3(join3(paths.home, "package.json"), '{ "private": true, "type": "module" }\n');
     for (const dir of ["native", "recipes"]) {
       if (resolve(root, dir) !== resolve(paths.home, dir)) cpSync(join3(root, dir), join3(paths.home, dir), { recursive: true });
     }
@@ -40298,12 +40323,12 @@ async function setup(flags) {
     console.log(ok ? c.green("  \u2713 Claude Code") : c.red("  \u2717 Claude Code registration failed"));
   }
   if (codex) {
-    sh("codex", ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
-    const ok = sh("codex", ["mcp", "add", SERVER_NAME, "--", node2, cli, "serve"], flags.dryRun);
+    sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
+    const ok = sh(codex, ["mcp", "add", SERVER_NAME, "--", node2, cli, "serve"], flags.dryRun);
     console.log(ok ? c.green("  \u2713 Codex") : c.red("  \u2717 Codex registration failed"));
   }
   if (!claude && !codex) {
-    console.log(c.yellow("  No Claude Code or Codex on PATH. Add this to any MCP client:"));
+    console.log(c.yellow("  No Claude Code or Codex found. Add this to any MCP client:"));
     console.log(manualConfig(node2, cli));
   }
   console.log(c.bold("\nLast step: permissions (once)"));
@@ -40323,7 +40348,8 @@ function manualConfig(node2, cli) {
 async function uninstall(flags) {
   const root = packageRoot();
   if (onPath("claude")) sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
-  if (onPath("codex")) sh("codex", ["mcp", "remove", SERVER_NAME], flags.dryRun);
+  const codex = codexCommand();
+  if (codex) sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
   for (const base of [join3(homedir2(), ".claude", "skills"), join3(homedir2(), ".agents", "skills")]) {
     for (const name of recipeNames(root)) {
       const dir = join3(base, name);
@@ -40506,21 +40532,27 @@ async function doctor() {
     try {
       const s = await makeDriver().status();
       line(s.trusted, "Accessibility permission", s.trusted ? "" : "System Settings \u2192 Privacy & Security \u2192 Accessibility \u2192 your terminal app");
-      line(s.installed, "Skydive app found and signed by OpenAI");
-      line(s.running, "Skydive running", s.running ? "" : "open it once from the ChatGPT app");
-      line(!s.working && !s.draft && !s.voice, "Skydive idle", s.draft ? "clear the text in its field" : "");
+      const hint = existsSync4(BUNDLED_SKYDIVE) ? "it is in your ChatGPT app but not set up yet: open Skydive from ChatGPT and finish its first-run steps" : "update the ChatGPT app, then open Skydive from it once";
+      line(s.installed, "Skydive app found and signed by OpenAI", s.installed ? "" : hint);
+      if (s.installed) {
+        line(s.running || null, "Skydive running", s.running ? "" : "starts with the first task");
+        if (s.running) line(!s.working && !s.draft && !s.voice, "Skydive idle", s.draft ? "clear the text in its field" : "");
+      }
       if (!s.trusted || !s.installed) bad++;
     } catch (err) {
       line(false, "Helper status", err.code ?? String(err));
       bad++;
     }
   } else bad++;
-  for (const [name, args] of [
-    ["claude", ["mcp", "get", SERVER_NAME]],
-    ["codex", ["mcp", "get", SERVER_NAME]]
+  for (const [label, bin] of [
+    ["Claude Code", onPath("claude") ? "claude" : null],
+    ["Codex", codexCommand()]
   ]) {
-    if (!onPath(name)) line(null, `${name === "claude" ? "Claude Code" : "Codex"} not on PATH`);
-    else line(spawnSync3(name, [...args], { stdio: "ignore" }).status === 0, `${name === "claude" ? "Claude Code" : "Codex"} has "${SERVER_NAME}"`);
+    if (!bin) line(null, `${label} not found`);
+    else {
+      const ok = spawnSync3(bin, ["mcp", "get", SERVER_NAME], { stdio: "ignore" }).status === 0;
+      line(ok, `${label} has "${SERVER_NAME}"`, ok ? "" : "run setup again");
+    }
   }
   const holder = new DesktopLock(paths.lock).read();
   line(!holder, "Desktop lock free", holder ? `held by ${holder.client} (pid ${holder.pid}) since ${holder.since}` : "");

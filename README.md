@@ -85,7 +85,7 @@ It shows its plan and asks before it:
 1. copies the server to `~/.skydive-tandem/`,
 2. builds the small native helper (Swift, macOS Accessibility),
 3. adds the recipe skills,
-4. runs `claude mcp add` and `codex mcp add` for whichever is installed.
+4. runs `claude mcp add` and `codex mcp add` for whichever is installed (for Codex, the copy inside the ChatGPT app counts).
 
 Then, once, in **System Settings → Privacy & Security**: turn on **Accessibility** (and **Screen Recording** for screenshots)
 for the app you run your agent in (Terminal, iTerm, Ghostty, VS Code, Cursor…). Check with:
@@ -206,7 +206,7 @@ More: [docs/architecture.md](docs/architecture.md).
 - **Unofficial.** Skydive has no public API. This drives its official UI through macOS Accessibility and depends on its
   English labels ("Skydive Launcher", "Instructions", "Stop Skydive", "Working"). A Skydive update can break it.
 - macOS only (Skydive is macOS only). The server, queue, policy, approval and HTTP API are tested on Linux and macOS
-  with a simulated Skydive (`npm test`, 37 tests). The native helper needs a real Mac with Skydive to test end to end.
+  with a simulated Skydive (`npm test`, 40 tests). The native helper needs a real Mac with Skydive to test end to end.
 - Skydive uses your screen while it works: leave the mouse alone, hide private windows. Stopping does not undo actions already taken.
 - Skydive usage counts against your ChatGPT allowance.
 
@@ -214,7 +214,7 @@ More: [docs/architecture.md](docs/architecture.md).
 
 ```bash
 npm install
-npm test            # 37 tests, simulated Skydive
+npm test            # 40 tests, simulated Skydive
 npm run build       # bundles dist/cli.js (committed so `npx github:` works without a build)
 npm run demo        # the mock demo
 ```

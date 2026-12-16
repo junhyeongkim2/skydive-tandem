@@ -9,7 +9,8 @@ You write the attacks and read the evidence. Skydive plays the very impatient us
 
 ## 0. Setup (your tools)
 
-- iOS: build and install (`xcodebuild … -destination 'platform=iOS Simulator,name=iPhone 16'`,
+- iOS: pick a simulator that exists (`xcrun simctl list devices available`), boot it, then build and
+  install (`xcodebuild … -destination 'platform=iOS Simulator,id=<UDID>'`,
   then `xcrun simctl install booted <App.app>` and `xcrun simctl launch booted <bundle id>`).
   Target app for Skydive: `com.apple.iphonesimulator`.
 - Android: `emulator -avd <name> &`, `adb install -r app.apk`, `adb shell monkey -p <pkg> 1` to launch.
