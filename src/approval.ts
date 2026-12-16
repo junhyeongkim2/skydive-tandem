@@ -12,9 +12,9 @@ import { execFile } from "node:child_process";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Approver } from "./engine.js";
 
-function describe(req: { task: string; app: string; reasons: string[]; client: string }): string {
+export function describe(req: { task: string; app: string; reasons: string[]; client: string; screenshot?: boolean }): string {
   const why = req.reasons.length ? `\n\nFlagged because it ${req.reasons.join(", ")}.` : "";
-  return `${req.client} wants Skydive to do this in ${req.app}:\n\n“${req.task}”${why}\n\nSkydive will use your screen, mouse and keyboard.`;
+  return `${req.client} wants Skydive to do this in ${req.app}:\n\n“${req.task}”${why}\n\nSkydive will use your screen, mouse and keyboard.${req.screenshot ? `\n\nAfterwards ${req.client} gets a screenshot of your WHOLE screen, other windows included.` : ""}`;
 }
 
 /** Native macOS dialog. The text goes in as an argument, never into the script source. */
@@ -45,9 +45,10 @@ export function clientSupportsElicitation(server: Server): boolean {
  * The question as the MCP client shows it. Clients cut long messages (Claude Code folds
  * everything after a few lines), so the app, the task and the reason come first.
  */
-export function question(req: { task: string; app: string; reasons: string[] }): string {
+export function question(req: { task: string; app: string; reasons: string[]; screenshot?: boolean }): string {
   const why = req.reasons.length ? ` It ${req.reasons.join(", ")}.` : "";
-  return `Let Skydive do this in ${req.app}?${why}\n“${req.task}”`;
+  const shot = req.screenshot ? " A screenshot of the whole screen goes back." : "";
+  return `Let Skydive do this in ${req.app}?${why}${shot}\n“${req.task}”`;
 }
 
 /** Long enough to answer from a phone. The job is not queued yet, so nothing else waits for it. */
@@ -56,7 +57,7 @@ const ANSWER_MS = 30 * 60_000;
 /** Ask through the MCP client: one press on Accept or Decline. Anything but an explicit yes is a no. */
 export async function elicitApproval(
   server: Server,
-  req: { task: string; app: string; reasons: string[]; client: string },
+  req: { task: string; app: string; reasons: string[]; client: string; screenshot?: boolean },
   /** Withdraws the question when the client gives up on the call, so a late Accept starts nothing. */
   signal?: AbortSignal,
 ): Promise<{ approved: boolean; via: string }> {

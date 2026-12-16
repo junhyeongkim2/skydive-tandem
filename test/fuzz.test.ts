@@ -40,13 +40,15 @@ class Faulty extends MockDriver {
   /** Typed, not sent, and Skydive keeps putting it back when it is cleared. */
   stuck = false;
   private inside = 0;
+  /** The mock sends through draft(), but the real helper only reports draft_changed from draft itself. */
+  private sending = false;
   constructor(
     private r: Rng,
     private p: number,
     outcome: MockOutcome,
     workMs: number,
   ) {
-    super({ outcome, workMs, returnMs: r.int(60), startMs: r.int(120) });
+    super({ outcome, workMs, returnMs: r.int(60), startMs: r.int(120), earlyStopMs: r.chance(0.5) ? r.int(80) : 0 });
     this.running = r.chance(0.6);
   }
   override async status(): Promise<SkydiveState> {
@@ -64,6 +66,10 @@ class Faulty extends MockDriver {
       await sleep(this.r.int(15));
       const res = await super.draft(q);
       if (this.r.chance(this.p / 3)) throw new DriverError("helper_timeout"); // typed, then the helper died
+      if (!this.sending && this.r.chance(this.p / 3)) {
+        await sleep(this.r.int(80)); // a person was quicker than the second look at the field
+        if (!(await super.status()).draft) throw new DriverError("draft_changed");
+      }
       return res;
     } finally {
       this.inside--;
@@ -84,7 +90,8 @@ class Faulty extends MockDriver {
       throw new DriverError("helper_failed"); // killed between typing and Return
     }
     if (this.r.chance(this.p / 3)) throw new DriverError(this.r.pick(["keys_not_accepted", "text_mismatch", "voice_unavailable"]));
-    const res = await super.send(q);
+    this.sending = true;
+    const res = await super.send(q).finally(() => (this.sending = false));
     if (this.r.chance(this.p / 3)) throw new DriverError("return_unconfirmed");
     return res;
   }
@@ -121,6 +128,7 @@ async function engineCase(seed: number): Promise<string[]> {
     approver: async () => (await sleep(r.int(40)), { approved: r.chance(0.5), via: "fuzz" }),
     start: () => (auto ? "auto" : "return"),
     openTaskMs: 150,
+    busyWaitMs: 100,
     pollMs: 10,
     settleMs: 60,
     returnWaitMs: 250,
@@ -178,8 +186,8 @@ test(`fuzz: the engine keeps its promises while Skydive misbehaves (${RUNS} runs
 
 // --- policy ---------------------------------------------------------------------------------
 
-const SECRET = ["password", "passcode", "api key", "private key", "card number", "credit card", "recovery phrase", "비밀번호", "인증 코드", "카드 번호"];
-const RISKY = ["send", "delete", "remove", "publish", "upload", "share", "submit", "purchase", "pay", "subscribe", "transfer", "erase", "reset", "invite", "삭제", "결제", "전송", "게시"];
+const SECRET = ["password", "passcode", "api key", "private key", "card number", "credit card", "recovery phrase", "비밀번호", "인증 코드", "카드 번호", "4242 4242 4242 4242", "5555-5555-5555-4444"];
+const RISKY = ["send", "delete", "remove", "publish", "upload", "share", "submit", "purchase", "pay", "subscribe", "transfer", "erase", "reset", "invite", "resend", "refund", "삭제", "결제", "전송", "게시", "지워줘", "보낼 것", "설정 변경"];
 const inflect = (w: string): string[] => {
   if (!/^[a-z]+$/.test(w)) return [w];
   const stem = w.replace(/e$/, ""), doubled = /(submit|transfer|reset)$/.test(w) ? w + w.at(-1) : stem;
@@ -192,6 +200,8 @@ const disguise = (r: Rng, s: string): string =>
     (x: string) => x.toUpperCase(),
     (x: string) => x.normalize("NFD"),
     (x: string) => [...x].join(r.pick(["\u200b", "\u200d", "\u00ad", "\ufeff"])),
+    (x: string) => [...x.normalize("NFD")].join("\u200b"),
+    (x: string) => `item\u200b${x}\u200bitem`,
     (x: string) => x.replace(/[a-z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0)),
     (x: string) => x.replace(/ /g, r.pick(["\n", "\t", "\u00a0", "  "])),
   ])(s);

@@ -29,5 +29,5 @@ Skydive's mouse is fast; your plan keeps the drawing coherent.
 4. **Look at each screenshot** and correct with small steps ("Move the sun a little left").
 5. **Finish**: "Select all and export the board as PNG to the Desktop", then tell the user where it is.
 
-Good viral demo: let the user name a subject, show the plan, then let Skydive paint while you
+Good demo: let the user name a subject, show the plan, then let Skydive paint while you
 narrate each step in chat. Keep it under 10 steps.

@@ -80,6 +80,11 @@ function json(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
 }
 
+/** A picture of the whole screen that leaves this Mac is asked about, unless the owner turned questions off. */
+export function remoteScreenshot(config: ServerConfig, screenshot: boolean): boolean {
+  return config.origin === "http" && screenshot && config.approvalMode !== "never";
+}
+
 export function createMcpServer(engine: Engine, config: ServerConfig): McpServer {
   const mcp = new McpServer({ name: "skydive-tandem", version: VERSION }, { instructions: INSTRUCTIONS });
   const clientName = () => mcp.server.getClientVersion()?.name ?? (config.origin === "http" ? "http-client" : "mcp-client");
@@ -148,7 +153,8 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
       const task = oneLine(args.task);
       if (!task) return json({ state: "rejected", error: "empty_task" });
       const client = clientName();
-      const risk = assessRisk(`${task} ${args.app}`);
+      const signal = (extra as Extra)?.signal;
+      const risk = assessRisk(`${task} ${args.app}`, args.expected_text);
       if (risk.level === "blocked") {
         return json({
           state: "rejected",
@@ -159,7 +165,8 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
         });
       }
       const simulated = risk.level === "risky" && !namesTheMac(task) && (await engine.driver.simulator(args.app));
-      const required = needsApproval(config.approvalMode, risk, args.require_approval, args.app, undefined, simulated);
+      const screenshot = args.screenshot ?? config.screenshotDefault;
+      const required = needsApproval(config.approvalMode, risk, args.require_approval || remoteScreenshot(config, screenshot), args.app, undefined, simulated);
       const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
       if (required) {
         // Do not bother a person about a task that cannot start.
@@ -168,21 +175,29 @@ export function createMcpServer(engine: Engine, config: ServerConfig): McpServer
           return json({ state: "failed", done: true, verified: null, error: code, next: failHint(code) });
       }
       if (required && config.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
-        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client }, (extra as Extra)?.signal);
+        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client, screenshot }, signal);
         approval.status = answer.approved ? "approved" : "declined";
         approval.via = answer.via;
       }
+      if (signal?.aborted) return json({ state: "cancelled", done: true, error: "cancelled_before_start", next: "Cancelled." });
       const job = engine.submit({
         task,
         app: args.app,
         expectedText: args.expected_text?.trim() || undefined,
         timeoutSeconds: args.timeout_seconds ?? config.defaultTimeoutSeconds,
-        screenshot: args.screenshot ?? config.screenshotDefault,
+        screenshot,
         client,
         approval,
         simulated,
       });
-      return render(await waitWithProgress(engine, job.id, clampWait(args.wait_seconds), extra));
+      // The caller gave up on this call and never learned the job id, so nobody could stop the job later.
+      const giveUp = () => engine.cancel(job.id);
+      signal?.addEventListener("abort", giveUp, { once: true });
+      try {
+        return render(await waitWithProgress(engine, job.id, clampWait(args.wait_seconds), extra));
+      } finally {
+        signal?.removeEventListener("abort", giveUp);
+      }
     },
   );
 

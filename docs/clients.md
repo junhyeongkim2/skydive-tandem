@@ -93,11 +93,14 @@ HTTP mode lets something outside your Mac ask Skydive to use your screen, mouse 
 What protects you:
 - Off unless you run `serve --http`. Binds to `127.0.0.1`.
 - Every call except `/health` and `/openapi.json` needs the bearer token (`~/.skydive-tandem/http-token`, mode 600).
-  Rotate it with `token --rotate`.
+  Rotate it with `token --rotate`; a running server takes the new token at once.
+- Closing the connection during `skydive_run` over MCP, or cancelling that call, stops its job. Jobs from `POST /v1/jobs` keep running
+  until they end or you call `/cancel`.
 - Unknown `Host` headers are refused (blocks DNS rebinding). Add your tunnel with `--allow-host`.
 - No CORS headers, so web pages cannot call it from your browser.
 - **Every HTTP job waits for you to click Approve in a native dialog on the Mac** (`SKYDIVE_TANDEM_HTTP_APPROVAL=always`).
-  If nobody is at the Mac, nothing runs.
+  If nobody is at the Mac, nothing runs. With `risky`, a job that returns a screenshot still asks, because the picture
+  shows the whole screen. Only `never` turns that off.
 - Credentials and card numbers are refused, as everywhere.
 
 What does not:

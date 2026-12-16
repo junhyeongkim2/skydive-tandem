@@ -29,6 +29,8 @@ export interface MockOptions {
   workMs?: number;
   /** How long the simulated person takes to press Return. */
   returnMs?: number;
+  /** For this long after the start there is no record yet, and Stop puts the text back into the field. */
+  earlyStopMs?: number;
   /** How long Skydive takes to start working after Return. */
   startMs?: number;
   outcome?: MockOutcome;
@@ -59,6 +61,7 @@ export class MockDriver implements SkydiveDriver {
   private pendingText: string | null = null;
   private returnAt: number | null = null;
   private startAt: number | null = null;
+  private workingSince = 0;
   readonly submitted: string[] = [];
   stops = 0;
 
@@ -89,6 +92,7 @@ export class MockDriver implements SkydiveDriver {
     if (this.startAt !== null && Date.now() >= this.startAt) {
       this.startAt = null;
       this.working = true;
+      this.workingSince = Date.now();
       this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
     }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
@@ -158,7 +162,8 @@ export class MockDriver implements SkydiveDriver {
 
   async record(): Promise<TaskRecord | null> {
     this.tick();
-    return this.opts.noRecords ? null : this.filed;
+    if (this.opts.noRecords) return null;
+    return this.working && Date.now() - this.workingSince < (this.opts.earlyStopMs ?? 0) ? { state: "none" } : (this.filed ?? { state: "none" });
   }
 
   async clearDraft(): Promise<boolean> {
@@ -173,6 +178,11 @@ export class MockDriver implements SkydiveDriver {
     if (!this.working) return false;
     this.stops++;
     this.working = false;
+    // Stopped before the task really began: Skydive drops it and puts the text back into its field.
+    if (Date.now() - this.workingSince < (this.opts.earlyStopMs ?? 0)) {
+      this.filed = null;
+      this.draft_ = true;
+    }
     return true;
   }
 

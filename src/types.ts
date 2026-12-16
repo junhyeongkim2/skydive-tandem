@@ -55,7 +55,7 @@ export interface SendResult {
 
 /** How Skydive itself filed a task. */
 export interface TaskRecord {
-  /** "done" once the task is over. */
+  /** "done" once the task is over, "none" when Skydive has no record of it. */
   state: string;
   /** "paused" when it ended before it was finished. */
   reason?: string;
@@ -85,7 +85,7 @@ export interface SkydiveDriver {
   /** Write the task into Skydive's field and bring Skydive forward. A person presses Return. */
   draft(q: { text: string; targetPid: number }): Promise<DraftResult>;
   /** Remove a draft nobody sent. Only removes exactly this text. */
-  clearDraft(q: { pid: number; text: string }): Promise<boolean>;
+  clearDraft(q: { pid: number; text: string; partial?: boolean }): Promise<boolean>;
   /** Open Skydive's field through voice mode, turn voice off, type the task and press Return. */
   send(q: { text: string; targetPid: number; signal?: AbortSignal }): Promise<SendResult>;
   /** Skydive's own record of exactly this task, or null when it cannot be read. */

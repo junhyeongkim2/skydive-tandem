@@ -19,6 +19,7 @@ export function setup(mock: MockOptions = {}, extra: { approver?: Approver; lock
     approver: extra.approver,
     start: () => extra.start ?? "return",
     openTaskMs: 300,
+    busyWaitMs: 400,
     pollMs: 20,
     settleMs: 120,
     returnWaitMs: 800,

@@ -7,9 +7,11 @@
  *   3. copies the recipe skills to ~/.claude/skills (Claude Code) and ~/.agents/skills (Codex)
  *   4. registers the MCP server with `claude mcp add` and `codex mcp add`
  * Nothing is sent anywhere. `skydive-tandem uninstall` reverses steps 3 and 4.
+ * A "skydive" server or a same-named skill that came from somewhere else is left alone.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, copyFileSync, chmodSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, copyFileSync, chmodSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -102,6 +104,82 @@ export function recipeNames(root = packageRoot()): string[] {
   return readdirSync(dir).filter((n) => existsSync(join(dir, n, "SKILL.md")));
 }
 
+/** Left in every skill folder that setup makes, with the files it put there. Uninstall removes those and nothing else. */
+const MARK = ".skydive-tandem";
+
+const readText = (file: string) => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/** Who made this skill folder: nobody yet, this tool (the mark, or exactly our text), or someone else. */
+export function skillOwner(dir: string, recipe: string): "nobody" | "us" | "other" {
+  if (!existsSync(dir)) return "nobody";
+  if (existsSync(join(dir, MARK))) return "us";
+  const have = readText(join(dir, "SKILL.md"));
+  return have !== null && have === readText(join(recipe, "SKILL.md")) ? "us" : "other";
+}
+
+/** Every file below `dir`, as paths relative to it. */
+function filesIn(dir: string, below = ""): string[] {
+  return readdirSync(join(dir, below), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? filesIn(dir, join(below, e.name)) : [join(below, e.name)],
+  );
+}
+
+const hash = (file: string) => (existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : "");
+
+/** What the mark says setup put there: path → hash of what it wrote. Null without a mark. */
+function installed(dir: string): Map<string, string> | null {
+  const mark = readText(join(dir, MARK));
+  if (mark === null) return null;
+  const lines = [...mark.matchAll(/^([0-9a-f]{64}) {2}(.+)$/gm)];
+  return new Map(lines.filter(([, , file]) => !file.split(/[\\/]/).includes("..")).map(([, made, file]) => [file, made]));
+}
+
+/** Copy a recipe into a skill folder. Text somebody wrote or changed there is kept next to it as .bak. */
+export function installSkill(from: string, to: string): void {
+  const before = installed(to);
+  const files = filesIn(from);
+  mkdirSync(to, { recursive: true });
+  for (const file of files) {
+    const now = hash(join(to, file));
+    if (!now || now === before?.get(file) || now === hash(join(from, file))) continue;
+    let bak = join(to, `${file}.bak`);
+    for (let i = 2; existsSync(bak); i++) bak = join(to, `${file}.bak${i}`);
+    copyFileSync(join(to, file), bak);
+  }
+  cpSync(from, to, { recursive: true });
+  writeFileSync(join(to, MARK), files.map((f) => `${hash(join(to, f))}  ${f}\n`).join(""));
+}
+
+/** Remove what setup put into a skill folder and nobody changed, and the folder when it is empty then. False when setup did not make it. */
+export function removeSkill(dir: string): boolean {
+  const made = installed(dir);
+  if (made === null) return false;
+  for (const file of [...[...made].filter(([f, h]) => hash(join(dir, f)) === h).map(([f]) => f), MARK]) {
+    rmSync(join(dir, file), { force: true });
+    for (let d = dirname(join(dir, file)); d.startsWith(dir) && existsSync(d) && !readdirSync(d).length; d = dirname(d)) rmdirSync(d);
+  }
+  return true;
+}
+
+/** What `mcp get` printed. Only a server that runs the copy setup made is ours. When in doubt it is not. */
+export function ownerFrom(status: number | null, output: string, cli = paths.cli): "nobody" | "us" | "other" {
+  if (/no mcp server (?:named|found)/i.test(output)) return "nobody";
+  // Claude Code shows the nearest scope, and setup only writes the user's. Behind a project's entry may be somebody else's.
+  if (/^\s*scope:(?!.*\buser\b)/im.test(output)) return "other";
+  return status === 0 && (output.includes(`${cli} serve`) || /\/\.skydive-tandem\/cli\.js serve\b/.test(output)) ? "us" : "other";
+}
+
+function serverOwner(bin: string): "nobody" | "us" | "other" {
+  const r = spawnSync(bin, ["mcp", "get", SERVER_NAME], { encoding: "utf8", timeout: 30_000 });
+  return ownerFrom(r.status, `${r.stdout}${r.stderr}`);
+}
+
 export interface SetupFlags {
   yes: boolean;
   dryRun: boolean;
@@ -110,6 +188,17 @@ export interface SetupFlags {
   skills: boolean;
   force: boolean;
   auto: boolean;
+  /** Take over a "skydive" server or skills that came from somewhere else. */
+  replace?: boolean;
+}
+
+/** Skills go only to the clients that were asked for. */
+export function skillTargets(flags: Pick<SetupFlags, "claude" | "codex">, found: { claude: boolean; codex: boolean }, home = homedir()): string[] {
+  return [
+    ...(flags.claude && (found.claude || existsSync(join(home, ".claude"))) ? [join(home, ".claude", "skills")] : []),
+    // Codex reads personal skills from ~/.agents/skills.
+    ...(flags.codex && (found.codex || existsSync(join(home, ".codex"))) ? [join(home, ".agents", "skills")] : []),
+  ];
 }
 
 export async function setup(flags: SetupFlags): Promise<number> {
@@ -126,18 +215,19 @@ export async function setup(flags: SetupFlags): Promise<number> {
   const claude = flags.claude && onPath("claude");
   const codex = flags.codex ? codexCommand() : null;
   const recipes = flags.skills ? recipeNames(root) : [];
-  const skillDirs = [
-    ...(claude || existsSync(join(homedir(), ".claude")) ? [join(homedir(), ".claude", "skills")] : []),
-    // Codex reads personal skills from ~/.agents/skills.
-    ...(codex || existsSync(join(homedir(), ".codex")) ? [join(homedir(), ".agents", "skills")] : []),
-  ];
+  const skillDirs = skillTargets(flags, { claude, codex: Boolean(codex) });
+  const clients = [claude && (["Claude Code", "claude", ["-s", "user"]] as const), codex && (["Codex", codex, []] as const)].filter((x) => !!x);
+  const owners = new Map(clients.map(([name, bin]) => [name, serverOwner(bin)] as const));
+  const taken = new Set(flags.replace ? [] : clients.map(([name]) => name).filter((name) => owners.get(name) === "other"));
 
   console.log("This will:");
   console.log(`  1. Copy the server to ${c.cyan(cli)}`);
   console.log(`  2. Build the native helper at ${c.cyan(paths.helper)} ${mac ? "" : c.yellow("(skipped: not macOS)")}`);
   if (recipes.length && skillDirs.length)
     console.log(`  3. Add ${recipes.length} recipe skills (${recipes.join(", ")}) to ${skillDirs.join(" and ")}`);
-  console.log(`  4. Register the MCP server "${SERVER_NAME}" with ${[claude && "Claude Code", codex && "Codex"].filter(Boolean).join(" and ") || c.yellow("no client found on PATH")}`);
+  console.log(`  4. Register the MCP server "${SERVER_NAME}" with ${clients.map(([name]) => name).filter((n) => !taken.has(n)).join(" and ") || c.yellow(taken.size ? "no client" : "no client found on PATH")}`);
+  for (const name of taken)
+    console.log(c.yellow(`     ${name} seems to have another server called "${SERVER_NAME}". It stays. Use --replace to take its place.`));
   console.log("");
 
   if (!flags.yes && !flags.dryRun) {
@@ -193,9 +283,13 @@ export async function setup(flags: SetupFlags): Promise<number> {
     for (const dir of skillDirs) {
       for (const name of recipes) {
         const to = join(dir, name);
+        const from = join(root, "recipes", name);
+        if (!flags.replace && skillOwner(to, from) === "other") {
+          console.log(c.yellow(`  • kept your own ${to} (use --replace to take its place)`));
+          continue;
+        }
         if (!flags.dryRun) {
-          mkdirSync(dir, { recursive: true });
-          cpSync(join(root, "recipes", name), to, { recursive: true });
+          installSkill(from, to);
         }
       }
       console.log(c.green(`  ✓ ${dir}`));
@@ -204,15 +298,14 @@ export async function setup(flags: SetupFlags): Promise<number> {
 
   // 4. Registration
   console.log(c.bold("\n4. MCP registration"));
-  if (claude) {
-    sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun, true);
-    const ok = sh("claude", ["mcp", "add", "-s", "user", SERVER_NAME, "--", node, cli, "serve"], flags.dryRun);
-    console.log(ok ? c.green("  ✓ Claude Code") : c.red("  ✗ Claude Code registration failed"));
-  }
-  if (codex) {
-    sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
-    const ok = sh(codex, ["mcp", "add", SERVER_NAME, "--", node, cli, "serve"], flags.dryRun);
-    console.log(ok ? c.green("  ✓ Codex") : c.red("  ✗ Codex registration failed"));
+  for (const [name, bin, scope] of clients) {
+    if (taken.has(name)) {
+      console.log(c.yellow(`  • ${name} keeps its own "${SERVER_NAME}" server`));
+      continue;
+    }
+    if (owners.get(name) !== "nobody") sh(bin, ["mcp", "remove", SERVER_NAME, ...scope], flags.dryRun, true);
+    const ok = sh(bin, ["mcp", "add", ...scope, SERVER_NAME, "--", node, cli, "serve"], flags.dryRun);
+    console.log(ok ? c.green(`  ✓ ${name}`) : c.red(`  ✗ ${name} registration failed`));
   }
   if (!claude && !codex) {
     console.log(c.yellow("  No Claude Code or Codex found. Add this to any MCP client:"));
@@ -245,16 +338,15 @@ export function manualConfig(node: string, cli: string): string {
 
 export async function uninstall(flags: { dryRun: boolean; purge: boolean }): Promise<number> {
   const root = packageRoot();
-  if (onPath("claude")) sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
+  if (onPath("claude") && serverOwner("claude") === "us") sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
   const codex = codexCommand();
-  if (codex) sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
+  if (codex && serverOwner(codex) === "us") sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
   for (const base of [join(homedir(), ".claude", "skills"), join(homedir(), ".agents", "skills")]) {
     for (const name of recipeNames(root)) {
       const dir = join(base, name);
-      if (existsSync(dir)) {
-        console.log(c.dim(`  rm -r ${dir}`));
-        if (!flags.dryRun) rmSync(dir, { recursive: true, force: true });
-      }
+      if (!existsSync(join(dir, MARK))) continue;
+      console.log(c.dim(`  rm ${dir}`));
+      if (!flags.dryRun && removeSkill(dir) && existsSync(dir)) console.log(c.yellow(`  • kept ${dir}: it has files of yours`));
     }
   }
   if (flags.purge) {

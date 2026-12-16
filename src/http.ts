@@ -19,13 +19,14 @@
  * on the Mac, unless SKYDIVE_TANDEM_HTTP_APPROVAL=risky says otherwise.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { view, TERMINAL, type ApprovalPlan, type Engine } from "./engine.js";
 import { assessRisk, MAX_TASK_CHARS, namesTheMac, needsApproval, oneLine } from "./policy.js";
-import { createMcpServer, type ServerConfig } from "./server.js";
+import { createMcpServer, remoteScreenshot, type ServerConfig } from "./server.js";
 import { openApiSpec } from "./openapi.js";
 
 export function loadOrCreateToken(file: string): string {
@@ -36,6 +37,16 @@ export function loadOrCreateToken(file: string): string {
   const token = "skt_" + randomBytes(24).toString("base64url");
   writeFileSync(file, token + "\n", { mode: 0o600 });
   return token;
+}
+
+/** The token that counts right now, so a rotated one stops working at once. Empty when there is none. */
+export function currentToken(file: string): string {
+  if (process.env.SKYDIVE_TANDEM_TOKEN) return process.env.SKYDIVE_TANDEM_TOKEN;
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
+  }
 }
 
 function authorized(req: IncomingMessage, token: string): boolean {
@@ -66,7 +77,8 @@ async function readBody(req: IncomingMessage, limit = 64 * 1024): Promise<unknow
 export interface HttpOptions {
   host: string;
   port: number;
-  token: string;
+  /** The bearer token, or a function that looks it up for every request. No token lets nobody in. */
+  token: string | (() => string);
   /** Hostnames accepted in the Host header, e.g. a tunnel's name. localhost is always accepted. */
   allowedHosts: string[];
   publicUrl?: string;
@@ -75,6 +87,8 @@ export interface HttpOptions {
 export function createHttpServer(engine: Engine, config: ServerConfig, opts: HttpOptions) {
   const hosts = new Set(["localhost", "127.0.0.1", "[::1]", ...opts.allowedHosts.map((h) => h.toLowerCase())]);
   const maxWait = config.maxWaitSeconds;
+  /** Open MCP requests by client and id. Every request has its own server, so a cancellation has to be brought to the right one. */
+  const open = new Map<string, Set<{ transport: StreamableHTTPServerTransport; res: ServerResponse }>>();
 
   return createServer(async (req, res) => {
     try {
@@ -86,17 +100,38 @@ export function createHttpServer(engine: Engine, config: ServerConfig, opts: Htt
       if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true });
       if (req.method === "GET" && path === "/openapi.json")
         return send(res, 200, openApiSpec(opts.publicUrl ?? `http://${opts.host}:${opts.port}`));
-      if (!authorized(req, opts.token)) return send(res, 401, { error: "unauthorized" });
+      if (!authorized(req, typeof opts.token === "function" ? opts.token() : opts.token)) return send(res, 401, { error: "unauthorized" });
 
       if (path === "/mcp") {
+        const body = req.method === "POST" ? await readBody(req, 256 * 1024) : undefined;
+        const message = body as { id?: string | number; method?: string; params?: { requestId?: string | number } } | undefined;
+        // Clients count their requests from the same number, so each gets a name with its first answer and sends it along.
+        if (message?.method === "initialize") res.setHeader("mcp-session-id", randomUUID());
+        const key = (id: string | number) => JSON.stringify([req.headers["mcp-session-id"] ?? "", id]);
+        if (message?.method === "notifications/cancelled") {
+          const asked = open.get(key(message.params?.requestId ?? ""));
+          // Clients that send no name can share an id. Then nobody knows which one is meant, and `skydive_cancel` still works.
+          if (asked?.size === 1)
+            for (const call of asked) {
+              call.transport.onmessage?.(body as JSONRPCMessage);
+              // A cancelled request gets no answer from its server, and an open one would block the client's next.
+              if (!call.res.headersSent) send(call.res, 200, { jsonrpc: "2.0", id: message.params?.requestId, error: { code: -32800, message: "Request cancelled" } });
+            }
+          res.writeHead(202).end();
+          return;
+        }
         const mcp = createMcpServer(engine, config);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+        const mine = message?.id === undefined ? undefined : key(message.id);
+        const call = { transport, res };
+        if (mine) open.set(mine, (open.get(mine) ?? new Set()).add(call));
         res.on("close", () => {
+          const same = mine ? open.get(mine) : undefined;
+          if (same?.delete(call) && !same.size) open.delete(mine!);
           void transport.close();
           void mcp.close();
         });
         await mcp.connect(transport);
-        const body = req.method === "POST" ? await readBody(req, 256 * 1024) : undefined;
         await transport.handleRequest(req, res, body);
         return;
       }
@@ -120,10 +155,10 @@ export function createHttpServer(engine: Engine, config: ServerConfig, opts: Htt
           return send(res, 400, { error: "invalid_request", hint: "task (1-1200 chars) and app are required" });
         const timeout = Number(body?.timeout_seconds ?? config.defaultTimeoutSeconds);
         if (!Number.isInteger(timeout) || timeout < 5 || timeout > 1800) return send(res, 400, { error: "invalid_timeout" });
-        const risk = assessRisk(`${task} ${app}`);
+        const risk = assessRisk(`${task} ${app}`, String(body?.expected_text ?? ""));
         if (risk.level === "blocked") return send(res, 403, { state: "rejected", error: "blocked_by_policy", reasons: risk.reasons });
         const simulated = risk.level === "risky" && !namesTheMac(task) && (await engine.driver.simulator(app));
-        const required = needsApproval(config.approvalMode, risk, body?.require_approval === true, app, undefined, simulated);
+        const required = needsApproval(config.approvalMode, risk, body?.require_approval === true || remoteScreenshot(config, body?.screenshot === true), app, undefined, simulated);
         const approval: ApprovalPlan = { required, reasons: risk.reasons, status: required ? "pending" : "not_needed" };
         const expected = typeof body?.expected_text === "string" ? body.expected_text.trim().slice(0, 200) : undefined;
         const client = typeof body?.client === "string" ? `http:${body.client.slice(0, 40)}` : "http";

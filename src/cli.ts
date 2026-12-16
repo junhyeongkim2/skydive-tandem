@@ -4,7 +4,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { createHttpServer, loadOrCreateToken } from "./http.js";
+import { createHttpServer, currentToken, loadOrCreateToken } from "./http.js";
 import { setStartMode, startMode } from "./config.js";
 import { DesktopLock } from "./lock.js";
 import { paths } from "./paths.js";
@@ -41,15 +41,25 @@ Docs: https://github.com/junhyeongkim2/skydive-tandem`;
 
 async function serve(): Promise<number> {
   const engine = makeEngine();
+  // Run until the client leaves or someone presses Ctrl-C. Nobody would watch a job after that, so stop Skydive first.
+  const untilLeft = (also: (leave: () => void) => void, close?: () => void) =>
+    new Promise<number>((resolve) => {
+      const leave = () => {
+        close?.();
+        void engine.shutdown().then(() => resolve(0));
+      };
+      also(leave);
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, leave);
+    });
   if (has("--http")) {
     const host = opt("--host") ?? "127.0.0.1";
     const port = Number(opt("--port") ?? 7788);
-    const token = loadOrCreateToken(paths.token);
+    loadOrCreateToken(paths.token);
     const config = makeConfig("http");
     const server = createHttpServer(engine, config, {
       host,
       port,
-      token,
+      token: () => currentToken(paths.token),
       allowedHosts: opts("--allow-host"),
       publicUrl: opt("--public-url"),
     });
@@ -61,15 +71,12 @@ async function serve(): Promise<number> {
       if (host !== "127.0.0.1" && host !== "localhost")
         console.error(c.yellow("   ⚠ Listening beyond this Mac. Anyone with the token can ask to drive your desktop."));
     });
-    return new Promise<number>(() => undefined);
+    return untilLeft(() => undefined, () => server.close());
   }
   const mcp = createMcpServer(engine, makeConfig("stdio"));
   await mcp.connect(new StdioServerTransport());
-  // Run until the client leaves. Nobody would watch a job after that, so stop Skydive first.
-  return new Promise<number>((resolve) => {
-    const leave = () => void engine.shutdown().then(() => resolve(0));
+  return untilLeft((leave) => {
     for (const event of ["end", "close"] as const) process.stdin.once(event, leave);
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, leave);
   });
 }
 
@@ -130,6 +137,7 @@ async function main(): Promise<number> {
         skills: !has("--no-skills"),
         force: has("--force"),
         auto: has("--auto"),
+        replace: has("--replace"),
       });
     case "start": {
       const mode = argv[1];
@@ -167,6 +175,10 @@ async function main(): Promise<number> {
     }
     case "token": {
       if (has("--rotate")) {
+        if (process.env.SKYDIVE_TANDEM_TOKEN) {
+          console.error("The token comes from SKYDIVE_TANDEM_TOKEN. Change it there.");
+          return 1;
+        }
         const { rmSync } = await import("node:fs");
         rmSync(paths.token, { force: true });
       }

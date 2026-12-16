@@ -1166,10 +1166,10 @@ var require_util = __commonJS({
     var codegen_1 = require_codegen();
     var code_1 = require_code();
     function toHash(arr) {
-      const hash2 = {};
+      const hash3 = {};
       for (const item of arr)
-        hash2[item] = true;
-      return hash2;
+        hash3[item] = true;
+      return hash3;
     }
     exports.toHash = toHash;
     function alwaysValidSchema(it, schema) {
@@ -28723,7 +28723,7 @@ import { spawnSync as spawnSync3 } from "node:child_process";
 
 // src/http.ts
 import { createServer as createServer2 } from "node:http";
-import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
+import { randomBytes as randomBytes2, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, writeFileSync } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 
@@ -30893,6 +30893,7 @@ import { dirname, join } from "node:path";
 var whole = (inner) => `(?<![a-z])(?:${inner})(?![a-z])`;
 var verbs = (list) => list.split(" ").map((w) => w.endsWith("e") ? `${w.slice(0, -1)}(?:e[sd]?|ing)` : `${w}(?:(?:e?s|${w.at(-1)}?ed|${w.at(-1)}?ing))?`).join("|");
 var rule = (reason, english, korean) => ({ reason, pattern: new RegExp(`${english}|${korean}`, "i") });
+var CARD = "payment card details";
 var BLOCKED = [
   rule(
     "credentials (passwords, one-time codes, keys)",
@@ -30901,16 +30902,34 @@ var BLOCKED = [
     ),
     "\uBE44\uBC00\\s*\uBC88\uD638|\uD328\uC2A4\uC6CC\uB4DC|\uC778\uC99D\\s*\uBC88\uD638|\uC778\uC99D\\s*\uCF54\uB4DC|\uC2DC\uB4DC\\s*\uAD6C\uBB38|\uAC1C\uC778\\s*\uD0A4"
   ),
-  rule("payment card details", whole("credit[ _-]?cards?|card[ _-]?numbers?|cvv|cvc|security codes?"), "\uCE74\uB4DC\\s*\uBC88\uD638|\uC2E0\uC6A9\\s*\uCE74\uB4DC")
+  rule(CARD, whole("credit[ _-]?cards?|card[ _-]?numbers?|cvv|cvc|security codes?"), "\uCE74\uB4DC\\s*\uBC88\uD638|\uC2E0\uC6A9\\s*\uCE74\uB4DC")
 ];
+var CARD_SHAPE = /^(?:4(?:\d{12}|\d{15}|\d{18})|5[1-5]\d{14}|2[2-7]\d{14}|3[47]\d{13}|3[068]\d{12}|35\d{14}|6\d{15,18})$/;
+function hasCardNumber(text) {
+  for (const [run2] of text.normalize("NFKC").replace(/[\u2010-\u2015\u2212]/g, "-").matchAll(/(?<![\d.])\d+(?:[ -]\d+)*(?!\.?\d)/g)) {
+    const groups = run2.split(/[ -]/);
+    for (let from = 0; from < groups.length; from++) {
+      let digits = "";
+      for (let to = from; to < groups.length && digits.length < 19; to++) {
+        digits += groups[to];
+        if (CARD_SHAPE.test(digits) && luhn(digits)) return true;
+      }
+    }
+  }
+  return false;
+}
+function luhn(digits) {
+  const sum = [...digits].reverse().map(Number).reduce((t, d, i) => t + (i % 2 ? d > 4 ? d * 2 - 9 : d * 2 : d), 0);
+  return sum % 10 === 0;
+}
 var RISKY = [
   rule(
     "sends or publishes something",
     // "email" as a verb. "The Email field" is only a place to type.
     whole(
-      `${verbs("send message dm tweet post publish upload share submit invite deploy release push")}|sent|repl(?:y|ies|ied|ying)|e-?mail(?:s|ed|ing)?(?![a-z])(?!\\s*(?:field|box|address|input|column|label|textbox|text field)(?![a-z]))`
+      `${verbs("send resend message dm tweet retweet post repost publish upload share submit invite deploy release push")}|(?:re)?sent|repl(?:y|ies|ied|ying)|forward(?:s|ed|ing)? (?:(?:the|this|that|it|an?|my|all)(?![a-z]) ?)?(?:(?:last|latest|new|first) )?(?:e-?mails?|mails?|messages?|threads?|conversations?|chats?|notes?|files?|to)|e-?mail(?:s|ed|ing)?(?![a-z])(?!\\s*(?:field|box|address|input|column|label|textbox|text field)(?![a-z]))`
     ),
-    "\uC804\uC1A1|\uBCF4\uB0B4|\uBC1C\uC1A1|\uAC8C\uC2DC|\uD3EC\uC2A4\uD305|\uC5C5\uB85C\uB4DC|\uACF5\uC720|\uBC30\uD3EC|\uCD9C\uC2DC|\uC81C\uCD9C|\uCD08\uB300|\uB2F5\uC7A5"
+    "\uC804\uC1A1|\uBCF4[\uB0B4\uB0BC\uB0B8\uB0C5\uB0C8]|\uBC1C\uC1A1|\uC804\uB2EC|\uAC8C\uC2DC|\uD3EC\uC2A4\uD305|\uC5C5\uB85C\uB4DC|\uACF5\uC720|\uBC30\uD3EC|\uCD9C\uC2DC|\uC81C\uCD9C|\uCD08\uB300|\uB2F5\uC7A5"
   ),
   rule(
     "creates an account",
@@ -30921,27 +30940,29 @@ var RISKY = [
   ),
   rule(
     "deletes or overwrites",
-    whole(`${verbs("delete remove erase wipe format uninstall overwrite reset")}|empty(?:ing)? (?:the )?trash`),
-    "\uC0AD\uC81C|\uC9C0\uC6B0|\uCD08\uAE30\uD654|\uB36E\uC5B4|\uD3EC\uB9F7|\uC81C\uAC70"
+    whole(`${verbs("delete remove erase wipe format uninstall overwrite reset discard")}|empt(?:y|ies|ied|ying) (?:the )?(?:trash|bin)|to (?:the )?(?:trash|(?:recycle )?bin)`),
+    "\uC0AD\uC81C|\uC9C0[\uC6B0\uC6B4\uC6B8\uC6C1\uC6CC\uC6E0]|\uCD08\uAE30\uD654|\uB36E\uC5B4|\uD3EC\uB9F7|\uC81C\uAC70|\uD734\uC9C0\uD1B5|\uD0C8\uD1F4"
   ),
   rule(
     "spends money",
-    whole(`${verbs("buy purchase pay checkout order subscribe donate transfer")}|check(?:ing)? out|bought|paid`),
-    "\uACB0\uC81C|\uAD6C\uB9E4|\uAD6C\uC785|\uC8FC\uBB38|\uAD6C\uB3C5|\uC1A1\uAE08|\uC774\uCCB4"
+    whole(`${verbs("buy purchase pay checkout order subscribe unsubscribe donate transfer refund withdraw")}|check(?:ing)? out|bought|paid`),
+    "\uACB0\uC81C|\uAD6C\uB9E4|\uAD6C\uC785|\uC8FC\uBB38|\uAD6C\uB3C5|\uC1A1\uAE08|\uC774\uCCB4|\uD658\uBD88|\uCD9C\uAE08|\uD574\uC9C0"
   ),
   rule(
     "changes the system or runs commands",
-    whole("terminals?|sudo|shell|command lines?|system (?:settings?|preferences?)|permissions?|privacy|firewall|keychains?"),
-    "\uD130\uBBF8\uB110|\uAD8C\uD55C|\uC2DC\uC2A4\uD15C\\s*\uC124\uC815|\uD658\uACBD\\s*\uC124\uC815|\uD0A4\uCCB4\uC778"
+    whole("terminals?|sudo|shell|command lines?|system (?:settings?|preferences?)|permissions?|privacy|firewall|keychains?|(?:chang|updat|modif|edit)(?:e[sd]?|y|ies|ied|ing|s|ed)? (?:[\\w'-]+ ){0,4}(?:settings?|preferences?)"),
+    "\uD130\uBBF8\uB110|\uAD8C\uD55C|\uC2DC\uC2A4\uD15C\\s*\uC124\uC815|\uD658\uACBD\\s*\uC124\uC815|\uD0A4\uCCB4\uC778|\uC124\uC815\\s*(?:\uC744\\s*|\uAC12\\s*\uC744?\\s*)?(?:\uBCC0\uACBD|\uBC14\uAFB8|\uBC14\uAFD4|\uBC14\uAFC0|\uC218\uC815)"
   ),
   rule("touches a store console", whole("app store connect|play console|testflight|google play"), "\uC571\\s*\uC2A4\uD1A0\uC5B4\\s*\uCEE4\uB125\uD2B8|\uD50C\uB808\uC774\\s*\uCF58\uC194")
 ];
-var plain = (text) => text.normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), "").replace(/\s+/g, " ");
-function assessRisk(task) {
-  const text = plain(task);
-  const blocked = BLOCKED.filter((r) => r.pattern.test(text)).map((r) => r.reason);
+var plain = (text, invisible = "") => text.replace(new RegExp("\\p{Cf}", "gu"), invisible).normalize("NFKC").replace(new RegExp("\\p{Cf}", "gu"), invisible).replace(/\s+/g, " ");
+function assessRisk(task, expected = "") {
+  const readings = [plain(task), plain(task, " ")];
+  const hits = (rules) => rules.filter((r) => readings.some((text) => r.pattern.test(text))).map((r) => r.reason);
+  const blocked = hits(BLOCKED);
+  if (!blocked.includes(CARD) && [...readings, plain(expected)].some(hasCardNumber)) blocked.push(CARD);
   if (blocked.length) return { level: "blocked", reasons: blocked };
-  const risky = RISKY.filter((r) => r.pattern.test(text)).map((r) => r.reason);
+  const risky = hits(RISKY);
   if (risky.length) return { level: "risky", reasons: risky };
   return { level: "normal", reasons: [] };
 }
@@ -30996,6 +31017,7 @@ var TERMINAL = /* @__PURE__ */ new Set([
   "rejected"
 ]);
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var TEST_KEY = "a";
 var BLIND = /* @__PURE__ */ new Set(["helper_timeout", "helper_failed"]);
 var isBlind = (err) => err instanceof DriverError && BLIND.has(err.code);
 var LOOKS = 5;
@@ -31021,6 +31043,7 @@ var Engine = class {
     this.opts = {
       start: () => "return",
       openTaskMs: 12e3,
+      busyWaitMs: 8e3,
       pollMs: 250,
       settleMs: 1500,
       returnWaitMs: 10 * 6e4,
@@ -31072,8 +31095,8 @@ var Engine = class {
     this.aborts.get(id)?.abort();
     return true;
   }
-  /** Cancel everything and give Skydive a moment to stop. */
-  async shutdown(ms = 8e3) {
+  /** Cancel everything and stay until Skydive stopped. A task that was just sent may only start within `startGraceMs`. */
+  async shutdown(ms = this.opts.startGraceMs + 4 * this.opts.settleMs + 8e3) {
     const open2 = [...this.jobs.values()].filter((j) => !TERMINAL.has(j.state)).map((j) => j.id);
     for (const id of open2.reverse()) this.cancel(id);
     await Promise.all(open2.map((id) => this.waitFor(id, ms)));
@@ -31136,6 +31159,7 @@ var Engine = class {
     let locked = false;
     let skydivePid;
     let wasOpen = true;
+    let hadPid;
     let outcome = ["failed", "internal_error"];
     let handing = false;
     job.startedAt = Date.now();
@@ -31147,7 +31171,8 @@ var Engine = class {
           task: job.task,
           app: job.app,
           reasons: job.approval.reasons,
-          client: job.client
+          client: job.client,
+          screenshot: job.screenshot
         });
         job.approval.via = answer.via;
         job.approval.status = answer.approved ? "approved" : "declined";
@@ -31165,7 +31190,10 @@ var Engine = class {
         await sleep(500);
       }
       locked = true;
-      const st = await this.look();
+      let st = await this.look();
+      for (const end = Date.now() + this.opts.busyWaitMs; st.working && !st.voice && !signal.aborted && Date.now() < end; st = await this.look())
+        await sleep(this.opts.pollMs);
+      if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start");
       if (!st.trusted) throw new Fail("failed", "accessibility_required");
       if (!st.installed) throw new Fail("failed", "skydive_not_installed");
       if (st.working || st.voice) throw new Fail("failed", "skydive_busy", "Skydive is already working on something.");
@@ -31173,6 +31201,7 @@ var Engine = class {
       if (job.simulated && job.approval.status !== "approved" && !await driver.simulator(job.app))
         throw new Fail("failed", "simulator_changed", "The window no longer shows a simulated phone.");
       wasOpen = st.open;
+      hadPid = st.pid;
       const target = await driver.target({ app: job.app, activate: true, expected: job.expectedText });
       job.target = target;
       if (job.expectedText && target.match) throw new Fail("failed", "expected_text_already_present");
@@ -31182,11 +31211,11 @@ var Engine = class {
       const handedOver = Date.now();
       handing = true;
       if (this.opts.start() === "auto") {
-        const sent = await this.send(job, target.pid, signal);
+        const sent = await this.send(job, target.pid, signal, st.pid);
         skydivePid = sent.pid;
         job.evidence.micMs = sent.micMs;
       } else {
-        const sent = await driver.draft({ text: job.prompt, targetPid: target.pid });
+        const sent = await this.draft(job, target.pid, st.pid);
         job.evidence.delivery = sent.delivery;
         skydivePid = sent.pid;
         this.record(job, "awaiting_return");
@@ -31212,7 +31241,7 @@ var Engine = class {
     } catch (err) {
       if (err instanceof Fail) outcome = [err.state, err.code, err.warning];
       else if (handing && isBlind(err)) {
-        const { ran, left } = await this.tidy(job);
+        const { ran, left } = await this.tidy(job, { pid: skydivePid ?? hadPid });
         outcome = ran || job.submittedAt ? ["uncertain", err.code, left ?? "The bridge lost sight of Skydive and stopped it. Part of the task may be done."] : ["failed", err.code, left];
       } else if (err instanceof DriverError) outcome = ["failed", err.code];
       else outcome = ["failed", "internal_error", String(err?.message ?? err)];
@@ -31247,24 +31276,29 @@ var Engine = class {
    * After the helper died halfway through handing over a task: microphone off, Skydive stopped, our text
    * out of its field. Keeps watching for a while, because voice mode or the task may only start now.
    * `ran` says whether Skydive was seen working, `left` what a person still has to look at.
+   * Only the Skydive that had the task (`pid`) is touched. Without a pid, the first one seen is ours.
    */
-  async tidy(job, stopFirst = false) {
+  async tidy(job, how = {}) {
     const { driver, pollMs, settleMs, startGraceMs } = this.opts;
     const end = Date.now() + 4 * settleMs + startGraceMs;
     let ran = false;
-    let stop = stopFirst;
+    let stop = how.stopFirst ?? false;
+    let pid = how.pid;
     let cleared = false;
     let quietSince = null;
     for (; ; ) {
       const s = await this.look().catch(() => null);
       if (!s) return { ran, left: "The bridge lost sight of Skydive. Check that it is idle, its microphone is off and its field is empty." };
+      pid ??= s.pid;
+      if (s.pid !== void 0 && s.pid !== pid) return { ran, left: "Skydive restarted, so the bridge left it alone. Check the Skydive panel." };
       const busy = s.voice || s.working || s.draft;
       if (s.working) ran = true;
       if (s.pid !== void 0 && (stop || s.voice || s.working)) {
         stop = false;
         await driver.stop(s.pid);
       } else if (s.pid !== void 0 && s.draft) {
-        cleared = await driver.clearDraft({ pid: s.pid, text: job.prompt });
+        cleared = await driver.clearDraft({ pid: s.pid, text: job.prompt, partial: true });
+        if (!cleared && how.stopFirst) cleared = await driver.clearDraft({ pid: s.pid, text: TEST_KEY });
         const now = cleared ? s : await this.look().catch(() => null);
         if (!cleared && (!now || now.draft)) return { ran, left: "There is still text in the Skydive field. Clear it there." };
       }
@@ -31286,17 +31320,27 @@ var Engine = class {
   /**
    * Stop Skydive, also when the task only starts or resumes within `graceMs`.
    * Resolves undefined when there was nothing to stop, false when Stop did not take.
+   * `started` is false when what was stopped may only have looked like the task, which then still comes.
+   * Text back in the field settles that: Skydive puts it there when it is stopped before the task began.
    */
-  async halt(pid, graceMs) {
+  async halt(pid, graceMs, started = true) {
     const end = Date.now() + graceMs;
     for (let tries = 0; ; ) {
       const s = await this.look();
       if (s.working) {
-        if (await this.stopAndConfirm(pid)) return true;
-        if (++tries >= 3) return false;
-      } else if (Date.now() >= end) return tries ? true : void 0;
+        tries++;
+        if (await this.stopAndConfirm(pid)) {
+          if (started) return true;
+        } else if (tries >= 3) return false;
+      } else if (Date.now() >= end || !started && s.draft) return tries ? true : void 0;
       await sleep(this.opts.pollMs);
     }
+  }
+  /** Take the task back when Skydive returned it to its field. Resolves what a person still has to do. */
+  async takeBack(job, pid) {
+    const s = await this.look();
+    if (!s.draft || s.pid !== pid || await this.opts.driver.clearDraft({ pid, text: job.prompt })) return void 0;
+    return "There is still text in the Skydive field. Clear it there.";
   }
   async stopAndConfirm(pid) {
     const { driver } = this.opts;
@@ -31311,7 +31355,7 @@ var Engine = class {
     return false;
   }
   /** Send the task without a person. A send that may have gone through is never called failed. */
-  async send(job, targetPid, signal) {
+  async send(job, targetPid, signal, pid) {
     const { driver } = this.opts;
     try {
       return await driver.send({ text: job.prompt, targetPid, signal });
@@ -31319,11 +31363,29 @@ var Engine = class {
       const code = err instanceof DriverError ? err.code : "send_failed";
       if (code === "interrupted_before_return") throw new Fail("cancelled", "cancelled_before_start");
       if (["return_unconfirmed", "helper_timeout", "helper_failed", "send_failed"].includes(code)) {
-        const { left } = await this.tidy(job, true);
+        const { left } = await this.tidy(job, { stopFirst: true, pid });
         throw new Fail("uncertain", code, ["Skydive may have received the task.", left].filter(Boolean).join(" "));
       }
+      const s = await this.look().catch(() => null);
+      if (s?.draft) throw new Fail("failed", code, "There is still text in the Skydive field. Clear it there.");
       throw err;
     }
+  }
+  /** Write the task into the field. A quick person presses Return before the helper has looked at it again. */
+  async draft(job, targetPid, pid) {
+    try {
+      return await this.opts.driver.draft({ text: job.prompt, targetPid });
+    } catch (err) {
+      if (!(err instanceof DriverError) || err.code !== "draft_changed") throw err;
+      const s = await this.look();
+      if (pid !== void 0 && s.pid !== pid) throw new Fail("uncertain", "session_changed", "Skydive restarted while it got the task. Check the Skydive panel.");
+      if (s.pid !== void 0 && !s.draft) return { pid: s.pid, delivery: "awaiting_return" };
+      throw new Fail("failed", err.code, "The text in the Skydive field was changed while it was being written. Clear it there.");
+    }
+  }
+  /** The text is no longer in the field: it was sent. */
+  left(s) {
+    return s.working || s.open && s.editor !== false && !s.draft;
   }
   /** Resolves once the draft has left Skydive's field. Takes the draft back on cancel or timeout. */
   async awaitReturn(job, pid, signal) {
@@ -31331,14 +31393,13 @@ var Engine = class {
     const deadline = Date.now() + returnWaitMs;
     for (; ; ) {
       const s = await this.look();
-      if (s.pid !== void 0 && s.pid !== pid) {
-        const { left } = await this.tidy(job);
-        throw new Fail("failed", "session_changed", ["Skydive restarted before the task was sent.", left].filter(Boolean).join(" "));
-      }
-      if (s.working || s.open && s.editor !== false && !s.draft) return;
+      if (s.pid !== void 0 && s.pid !== pid)
+        throw new Fail("failed", "session_changed", `Skydive restarted before the task was sent.${s.draft ? " There is text in its field." : ""}`);
+      if (this.left(s)) return;
       if (signal.aborted || Date.now() >= deadline) {
         const cleared = await driver.clearDraft({ pid, text: job.prompt });
-        const warn = cleared ? void 0 : "The task text may still be in the Skydive field. Clear it there.";
+        if (!cleared && !(await this.look()).draft) return;
+        const warn = cleared ? void 0 : "There is still text in the Skydive field. Clear it there.";
         if (signal.aborted) throw new Fail("cancelled", "cancelled_before_start", warn);
         throw new Fail("cancelled", "return_not_pressed", warn);
       }
@@ -31369,16 +31430,24 @@ var Engine = class {
         idleSince ??= now;
       }
       if (signal.aborted || now >= deadline) {
-        const grace = job.evidence.workingSeen ? settleMs - (idleSince ? now - idleSince : 0) : startGraceMs - (now - submittedAt);
-        const stopped = await this.halt(pid, grace);
+        const started = job.evidence.workingSeen && (await driver.record({ text: job.prompt, since: handedOver - 2e3 }))?.state !== "none";
+        const grace = started ? settleMs - (idleSince ? now - idleSince : 0) : startGraceMs - (now - submittedAt);
+        const stopped = await this.halt(pid, grace, started);
         job.stopped = stopped === true;
-        const warn = stopped === false ? "Skydive may still be running. Press Stop in Skydive." : void 0;
+        const warn = stopped === false ? "Skydive may still be running. Press Stop in Skydive." : started ? void 0 : await this.takeBack(job, pid);
         if (signal.aborted) throw new Fail("cancelled", stopped === void 0 ? "cancelled" : "cancelled_while_running", warn);
         throw new Fail("timeout", "timeout", warn ?? (stopped === void 0 ? "Skydive never went idle in a way the bridge could confirm." : void 0));
       }
       const unseen = !job.evidence.workingSeen && now - submittedAt >= startGraceMs;
       if (unseen || idleSince !== null && now - idleSince >= settleMs) {
         const rec = await driver.record({ text: job.prompt, since: handedOver - 2e3 });
+        if (rec?.state === "none") {
+          if (now - submittedAt < startGraceMs) {
+            await sleep(pollMs);
+            continue;
+          }
+          throw new Fail("uncertain", "never_started", "Skydive has no record of this exact task. It did not start, or its text was changed. Look at the Skydive panel before trying again.");
+        }
         if (rec) job.evidence.skydiveRecord = rec.reason ? `${rec.state} (${rec.reason})` : rec.state;
         if (rec?.state === "done" && rec.reason === "paused")
           throw new Fail("failed", "skydive_paused", "Skydive stopped before it finished the task.");
@@ -39564,7 +39633,9 @@ Flagged because it ${req.reasons.join(", ")}.` : "";
 
 \u201C${req.task}\u201D${why}
 
-Skydive will use your screen, mouse and keyboard.`;
+Skydive will use your screen, mouse and keyboard.${req.screenshot ? `
+
+Afterwards ${req.client} gets a screenshot of your WHOLE screen, other windows included.` : ""}`;
 }
 var macDialogApprover = (req) => new Promise((resolve2) => {
   if (process.platform !== "darwin") {
@@ -39588,7 +39659,8 @@ function clientSupportsElicitation(server) {
 }
 function question(req) {
   const why = req.reasons.length ? ` It ${req.reasons.join(", ")}.` : "";
-  return `Let Skydive do this in ${req.app}?${why}
+  const shot = req.screenshot ? " A screenshot of the whole screen goes back." : "";
+  return `Let Skydive do this in ${req.app}?${why}${shot}
 \u201C${req.task}\u201D`;
 }
 var ANSWER_MS = 30 * 6e4;
@@ -39655,6 +39727,9 @@ function render(job, extra) {
 function json3(value) {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
 }
+function remoteScreenshot(config2, screenshot) {
+  return config2.origin === "http" && screenshot && config2.approvalMode !== "never";
+}
 function createMcpServer(engine, config2) {
   const mcp = new McpServer({ name: "skydive-tandem", version: VERSION }, { instructions: INSTRUCTIONS });
   const clientName = () => mcp.server.getClientVersion()?.name ?? (config2.origin === "http" ? "http-client" : "mcp-client");
@@ -39717,7 +39792,8 @@ function createMcpServer(engine, config2) {
       const task = oneLine(args.task);
       if (!task) return json3({ state: "rejected", error: "empty_task" });
       const client = clientName();
-      const risk = assessRisk(`${task} ${args.app}`);
+      const signal = extra?.signal;
+      const risk = assessRisk(`${task} ${args.app}`, args.expected_text);
       if (risk.level === "blocked") {
         return json3({
           state: "rejected",
@@ -39728,7 +39804,8 @@ function createMcpServer(engine, config2) {
         });
       }
       const simulated = risk.level === "risky" && !namesTheMac(task) && await engine.driver.simulator(args.app);
-      const required2 = needsApproval(config2.approvalMode, risk, args.require_approval, args.app, void 0, simulated);
+      const screenshot = args.screenshot ?? config2.screenshotDefault;
+      const required2 = needsApproval(config2.approvalMode, risk, args.require_approval || remoteScreenshot(config2, screenshot), args.app, void 0, simulated);
       const approval = { required: required2, reasons: risk.reasons, status: required2 ? "pending" : "not_needed" };
       if (required2) {
         const code = await engine.driver.target({ app: args.app }).then(() => "", (err) => err.code);
@@ -39736,21 +39813,28 @@ function createMcpServer(engine, config2) {
           return json3({ state: "failed", done: true, verified: null, error: code, next: failHint(code) });
       }
       if (required2 && config2.origin === "stdio" && clientSupportsElicitation(mcp.server)) {
-        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client }, extra?.signal);
+        const answer = await elicitApproval(mcp.server, { task, app: args.app, reasons: risk.reasons, client, screenshot }, signal);
         approval.status = answer.approved ? "approved" : "declined";
         approval.via = answer.via;
       }
+      if (signal?.aborted) return json3({ state: "cancelled", done: true, error: "cancelled_before_start", next: "Cancelled." });
       const job = engine.submit({
         task,
         app: args.app,
         expectedText: args.expected_text?.trim() || void 0,
         timeoutSeconds: args.timeout_seconds ?? config2.defaultTimeoutSeconds,
-        screenshot: args.screenshot ?? config2.screenshotDefault,
+        screenshot,
         client,
         approval,
         simulated
       });
-      return render(await waitWithProgress(engine, job.id, clampWait(args.wait_seconds), extra));
+      const giveUp = () => engine.cancel(job.id);
+      signal?.addEventListener("abort", giveUp, { once: true });
+      try {
+        return render(await waitWithProgress(engine, job.id, clampWait(args.wait_seconds), extra));
+      } finally {
+        signal?.removeEventListener("abort", giveUp);
+      }
     }
   );
   mcp.registerTool(
@@ -39946,6 +40030,14 @@ function loadOrCreateToken(file3) {
   writeFileSync(file3, token + "\n", { mode: 384 });
   return token;
 }
+function currentToken(file3) {
+  if (process.env.SKYDIVE_TANDEM_TOKEN) return process.env.SKYDIVE_TANDEM_TOKEN;
+  try {
+    return readFileSync2(file3, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
 function authorized(req, token) {
   const header = req.headers.authorization ?? "";
   const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -39971,6 +40063,7 @@ async function readBody(req, limit = 64 * 1024) {
 function createHttpServer(engine, config2, opts2) {
   const hosts = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", ...opts2.allowedHosts.map((h) => h.toLowerCase())]);
   const maxWait = config2.maxWaitSeconds;
+  const open2 = /* @__PURE__ */ new Map();
   return createServer2(async (req, res) => {
     try {
       const host = (req.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
@@ -39980,16 +40073,34 @@ function createHttpServer(engine, config2, opts2) {
       if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true });
       if (req.method === "GET" && path === "/openapi.json")
         return send(res, 200, openApiSpec(opts2.publicUrl ?? `http://${opts2.host}:${opts2.port}`));
-      if (!authorized(req, opts2.token)) return send(res, 401, { error: "unauthorized" });
+      if (!authorized(req, typeof opts2.token === "function" ? opts2.token() : opts2.token)) return send(res, 401, { error: "unauthorized" });
       if (path === "/mcp") {
+        const body = req.method === "POST" ? await readBody(req, 256 * 1024) : void 0;
+        const message = body;
+        if (message?.method === "initialize") res.setHeader("mcp-session-id", randomUUID());
+        const key = (id) => JSON.stringify([req.headers["mcp-session-id"] ?? "", id]);
+        if (message?.method === "notifications/cancelled") {
+          const asked = open2.get(key(message.params?.requestId ?? ""));
+          if (asked?.size === 1)
+            for (const call2 of asked) {
+              call2.transport.onmessage?.(body);
+              if (!call2.res.headersSent) send(call2.res, 200, { jsonrpc: "2.0", id: message.params?.requestId, error: { code: -32800, message: "Request cancelled" } });
+            }
+          res.writeHead(202).end();
+          return;
+        }
         const mcp = createMcpServer(engine, config2);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: void 0, enableJsonResponse: true });
+        const mine = message?.id === void 0 ? void 0 : key(message.id);
+        const call = { transport, res };
+        if (mine) open2.set(mine, (open2.get(mine) ?? /* @__PURE__ */ new Set()).add(call));
         res.on("close", () => {
+          const same = mine ? open2.get(mine) : void 0;
+          if (same?.delete(call) && !same.size) open2.delete(mine);
           void transport.close();
           void mcp.close();
         });
         await mcp.connect(transport);
-        const body = req.method === "POST" ? await readBody(req, 256 * 1024) : void 0;
         await transport.handleRequest(req, res, body);
         return;
       }
@@ -40012,10 +40123,10 @@ function createHttpServer(engine, config2, opts2) {
           return send(res, 400, { error: "invalid_request", hint: "task (1-1200 chars) and app are required" });
         const timeout = Number(body?.timeout_seconds ?? config2.defaultTimeoutSeconds);
         if (!Number.isInteger(timeout) || timeout < 5 || timeout > 1800) return send(res, 400, { error: "invalid_timeout" });
-        const risk = assessRisk(`${task} ${app}`);
+        const risk = assessRisk(`${task} ${app}`, String(body?.expected_text ?? ""));
         if (risk.level === "blocked") return send(res, 403, { state: "rejected", error: "blocked_by_policy", reasons: risk.reasons });
         const simulated = risk.level === "risky" && !namesTheMac(task) && await engine.driver.simulator(app);
-        const required2 = needsApproval(config2.approvalMode, risk, body?.require_approval === true, app, void 0, simulated);
+        const required2 = needsApproval(config2.approvalMode, risk, body?.require_approval === true || remoteScreenshot(config2, body?.screenshot === true), app, void 0, simulated);
         const approval = { required: required2, reasons: risk.reasons, status: required2 ? "pending" : "not_needed" };
         const expected = typeof body?.expected_text === "string" ? body.expected_text.trim().slice(0, 200) : void 0;
         const client = typeof body?.client === "string" ? `http:${body.client.slice(0, 40)}` : "http";
@@ -40297,7 +40408,8 @@ var MacDriver = class {
   async record(q) {
     try {
       const r = await helper("record", { text: q.text, since: q.since / 1e3 }, 3e3);
-      return r.found === true ? { state: String(r.state), reason: r.reason } : null;
+      if (r.found === true) return { state: String(r.state), reason: r.reason };
+      return r.readable === true ? { state: "none" } : null;
     } catch {
       return null;
     }
@@ -40352,6 +40464,7 @@ var MockDriver = class {
   pendingText = null;
   returnAt = null;
   startAt = null;
+  workingSince = 0;
   submitted = [];
   stops = 0;
   appList = [
@@ -40376,6 +40489,7 @@ var MockDriver = class {
     if (this.startAt !== null && Date.now() >= this.startAt) {
       this.startAt = null;
       this.working = true;
+      this.workingSince = Date.now();
       this.workingUntil = Date.now() + (this.opts.workMs ?? 1500);
     }
     if (this.working && outcome !== "stall" && Date.now() >= this.workingUntil) {
@@ -40436,7 +40550,8 @@ var MockDriver = class {
   }
   async record() {
     this.tick();
-    return this.opts.noRecords ? null : this.filed;
+    if (this.opts.noRecords) return null;
+    return this.working && Date.now() - this.workingSince < (this.opts.earlyStopMs ?? 0) ? { state: "none" } : this.filed ?? { state: "none" };
   }
   async clearDraft() {
     const had = this.draft_;
@@ -40449,6 +40564,10 @@ var MockDriver = class {
     if (!this.working) return false;
     this.stops++;
     this.working = false;
+    if (Date.now() - this.workingSince < (this.opts.earlyStopMs ?? 0)) {
+      this.filed = null;
+      this.draft_ = true;
+    }
     return true;
   }
   async hide() {
@@ -40502,7 +40621,8 @@ function makeConfig(origin) {
 
 // src/setup.ts
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync as existsSync3, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync6, realpathSync, rmSync as rmSync2, copyFileSync, chmodSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync as existsSync3, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync6, realpathSync, rmdirSync, rmSync as rmSync2, copyFileSync, chmodSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { delimiter, dirname as dirname4, join as join5, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -40566,6 +40686,72 @@ function recipeNames(root = packageRoot()) {
   if (!existsSync3(dir)) return [];
   return readdirSync(dir).filter((n) => existsSync3(join5(dir, n, "SKILL.md")));
 }
+var MARK = ".skydive-tandem";
+var readText = (file3) => {
+  try {
+    return readFileSync6(file3, "utf8");
+  } catch {
+    return null;
+  }
+};
+function skillOwner(dir, recipe) {
+  if (!existsSync3(dir)) return "nobody";
+  if (existsSync3(join5(dir, MARK))) return "us";
+  const have = readText(join5(dir, "SKILL.md"));
+  return have !== null && have === readText(join5(recipe, "SKILL.md")) ? "us" : "other";
+}
+function filesIn(dir, below = "") {
+  return readdirSync(join5(dir, below), { withFileTypes: true }).flatMap(
+    (e) => e.isDirectory() ? filesIn(dir, join5(below, e.name)) : [join5(below, e.name)]
+  );
+}
+var hash2 = (file3) => existsSync3(file3) ? createHash("sha256").update(readFileSync6(file3)).digest("hex") : "";
+function installed(dir) {
+  const mark = readText(join5(dir, MARK));
+  if (mark === null) return null;
+  const lines = [...mark.matchAll(/^([0-9a-f]{64}) {2}(.+)$/gm)];
+  return new Map(lines.filter(([, , file3]) => !file3.split(/[\\/]/).includes("..")).map(([, made, file3]) => [file3, made]));
+}
+function installSkill(from, to) {
+  const before = installed(to);
+  const files = filesIn(from);
+  mkdirSync5(to, { recursive: true });
+  for (const file3 of files) {
+    const now = hash2(join5(to, file3));
+    if (!now || now === before?.get(file3) || now === hash2(join5(from, file3))) continue;
+    let bak = join5(to, `${file3}.bak`);
+    for (let i = 2; existsSync3(bak); i++) bak = join5(to, `${file3}.bak${i}`);
+    copyFileSync(join5(to, file3), bak);
+  }
+  cpSync(from, to, { recursive: true });
+  writeFileSync4(join5(to, MARK), files.map((f) => `${hash2(join5(to, f))}  ${f}
+`).join(""));
+}
+function removeSkill(dir) {
+  const made = installed(dir);
+  if (made === null) return false;
+  for (const file3 of [...[...made].filter(([f, h]) => hash2(join5(dir, f)) === h).map(([f]) => f), MARK]) {
+    rmSync2(join5(dir, file3), { force: true });
+    for (let d = dirname4(join5(dir, file3)); d.startsWith(dir) && existsSync3(d) && !readdirSync(d).length; d = dirname4(d)) rmdirSync(d);
+  }
+  return true;
+}
+function ownerFrom(status, output2, cli = paths.cli) {
+  if (/no mcp server (?:named|found)/i.test(output2)) return "nobody";
+  if (/^\s*scope:(?!.*\buser\b)/im.test(output2)) return "other";
+  return status === 0 && (output2.includes(`${cli} serve`) || /\/\.skydive-tandem\/cli\.js serve\b/.test(output2)) ? "us" : "other";
+}
+function serverOwner(bin) {
+  const r = spawnSync(bin, ["mcp", "get", SERVER_NAME], { encoding: "utf8", timeout: 3e4 });
+  return ownerFrom(r.status, `${r.stdout}${r.stderr}`);
+}
+function skillTargets(flags, found, home = homedir2()) {
+  return [
+    ...flags.claude && (found.claude || existsSync3(join5(home, ".claude"))) ? [join5(home, ".claude", "skills")] : [],
+    // Codex reads personal skills from ~/.agents/skills.
+    ...flags.codex && (found.codex || existsSync3(join5(home, ".codex"))) ? [join5(home, ".agents", "skills")] : []
+  ];
+}
 async function setup(flags) {
   const root = packageRoot();
   const mac3 = process.platform === "darwin";
@@ -40581,17 +40767,18 @@ async function setup(flags) {
   const claude = flags.claude && onPath("claude");
   const codex = flags.codex ? codexCommand() : null;
   const recipes = flags.skills ? recipeNames(root) : [];
-  const skillDirs = [
-    ...claude || existsSync3(join5(homedir2(), ".claude")) ? [join5(homedir2(), ".claude", "skills")] : [],
-    // Codex reads personal skills from ~/.agents/skills.
-    ...codex || existsSync3(join5(homedir2(), ".codex")) ? [join5(homedir2(), ".agents", "skills")] : []
-  ];
+  const skillDirs = skillTargets(flags, { claude, codex: Boolean(codex) });
+  const clients = [claude && ["Claude Code", "claude", ["-s", "user"]], codex && ["Codex", codex, []]].filter((x) => !!x);
+  const owners = new Map(clients.map(([name, bin]) => [name, serverOwner(bin)]));
+  const taken = new Set(flags.replace ? [] : clients.map(([name]) => name).filter((name) => owners.get(name) === "other"));
   console.log("This will:");
   console.log(`  1. Copy the server to ${c.cyan(cli)}`);
   console.log(`  2. Build the native helper at ${c.cyan(paths.helper)} ${mac3 ? "" : c.yellow("(skipped: not macOS)")}`);
   if (recipes.length && skillDirs.length)
     console.log(`  3. Add ${recipes.length} recipe skills (${recipes.join(", ")}) to ${skillDirs.join(" and ")}`);
-  console.log(`  4. Register the MCP server "${SERVER_NAME}" with ${[claude && "Claude Code", codex && "Codex"].filter(Boolean).join(" and ") || c.yellow("no client found on PATH")}`);
+  console.log(`  4. Register the MCP server "${SERVER_NAME}" with ${clients.map(([name]) => name).filter((n) => !taken.has(n)).join(" and ") || c.yellow(taken.size ? "no client" : "no client found on PATH")}`);
+  for (const name of taken)
+    console.log(c.yellow(`     ${name} seems to have another server called "${SERVER_NAME}". It stays. Use --replace to take its place.`));
   console.log("");
   if (!flags.yes && !flags.dryRun) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -40638,24 +40825,27 @@ async function setup(flags) {
     for (const dir of skillDirs) {
       for (const name of recipes) {
         const to = join5(dir, name);
+        const from = join5(root, "recipes", name);
+        if (!flags.replace && skillOwner(to, from) === "other") {
+          console.log(c.yellow(`  \u2022 kept your own ${to} (use --replace to take its place)`));
+          continue;
+        }
         if (!flags.dryRun) {
-          mkdirSync5(dir, { recursive: true });
-          cpSync(join5(root, "recipes", name), to, { recursive: true });
+          installSkill(from, to);
         }
       }
       console.log(c.green(`  \u2713 ${dir}`));
     }
   }
   console.log(c.bold("\n4. MCP registration"));
-  if (claude) {
-    sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun, true);
-    const ok = sh("claude", ["mcp", "add", "-s", "user", SERVER_NAME, "--", node2, cli, "serve"], flags.dryRun);
-    console.log(ok ? c.green("  \u2713 Claude Code") : c.red("  \u2717 Claude Code registration failed"));
-  }
-  if (codex) {
-    sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun, true);
-    const ok = sh(codex, ["mcp", "add", SERVER_NAME, "--", node2, cli, "serve"], flags.dryRun);
-    console.log(ok ? c.green("  \u2713 Codex") : c.red("  \u2717 Codex registration failed"));
+  for (const [name, bin, scope] of clients) {
+    if (taken.has(name)) {
+      console.log(c.yellow(`  \u2022 ${name} keeps its own "${SERVER_NAME}" server`));
+      continue;
+    }
+    if (owners.get(name) !== "nobody") sh(bin, ["mcp", "remove", SERVER_NAME, ...scope], flags.dryRun, true);
+    const ok = sh(bin, ["mcp", "add", ...scope, SERVER_NAME, "--", node2, cli, "serve"], flags.dryRun);
+    console.log(ok ? c.green(`  \u2713 ${name}`) : c.red(`  \u2717 ${name} registration failed`));
   }
   if (!claude && !codex) {
     console.log(c.yellow("  No Claude Code or Codex found. Add this to any MCP client:"));
@@ -40686,16 +40876,15 @@ function manualConfig(node2, cli) {
 }
 async function uninstall(flags) {
   const root = packageRoot();
-  if (onPath("claude")) sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
+  if (onPath("claude") && serverOwner("claude") === "us") sh("claude", ["mcp", "remove", SERVER_NAME, "-s", "user"], flags.dryRun);
   const codex = codexCommand();
-  if (codex) sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
+  if (codex && serverOwner(codex) === "us") sh(codex, ["mcp", "remove", SERVER_NAME], flags.dryRun);
   for (const base of [join5(homedir2(), ".claude", "skills"), join5(homedir2(), ".agents", "skills")]) {
     for (const name of recipeNames(root)) {
       const dir = join5(base, name);
-      if (existsSync3(dir)) {
-        console.log(c.dim(`  rm -r ${dir}`));
-        if (!flags.dryRun) rmSync2(dir, { recursive: true, force: true });
-      }
+      if (!existsSync3(join5(dir, MARK))) continue;
+      console.log(c.dim(`  rm ${dir}`));
+      if (!flags.dryRun && removeSkill(dir) && existsSync3(dir)) console.log(c.yellow(`  \u2022 kept ${dir}: it has files of yours`));
     }
   }
   if (flags.purge) {
@@ -40836,15 +41025,23 @@ Hand desktop work from Claude Code, Codex or any AI assistant to OpenAI Skydive.
 Docs: https://github.com/junhyeongkim2/skydive-tandem`;
 async function serve() {
   const engine = makeEngine();
+  const untilLeft = (also, close) => new Promise((resolve2) => {
+    const leave = () => {
+      close?.();
+      void engine.shutdown().then(() => resolve2(0));
+    };
+    also(leave);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, leave);
+  });
   if (has("--http")) {
     const host = opt("--host") ?? "127.0.0.1";
     const port = Number(opt("--port") ?? 7788);
-    const token = loadOrCreateToken(paths.token);
+    loadOrCreateToken(paths.token);
     const config2 = makeConfig("http");
     const server = createHttpServer(engine, config2, {
       host,
       port,
-      token,
+      token: () => currentToken(paths.token),
       allowedHosts: opts("--allow-host"),
       publicUrl: opt("--public-url")
     });
@@ -40857,14 +41054,12 @@ async function serve() {
       if (host !== "127.0.0.1" && host !== "localhost")
         console.error(c.yellow("   \u26A0 Listening beyond this Mac. Anyone with the token can ask to drive your desktop."));
     });
-    return new Promise(() => void 0);
+    return untilLeft(() => void 0, () => server.close());
   }
   const mcp = createMcpServer(engine, makeConfig("stdio"));
   await mcp.connect(new StdioServerTransport());
-  return new Promise((resolve2) => {
-    const leave = () => void engine.shutdown().then(() => resolve2(0));
+  return untilLeft((leave) => {
     for (const event of ["end", "close"]) process.stdin.once(event, leave);
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, leave);
   });
 }
 async function doctor() {
@@ -40918,7 +41113,8 @@ async function main() {
         codex: !has("--no-codex"),
         skills: !has("--no-skills"),
         force: has("--force"),
-        auto: has("--auto")
+        auto: has("--auto"),
+        replace: has("--replace")
       });
     case "start": {
       const mode = argv[1];
@@ -40954,6 +41150,10 @@ async function main() {
     }
     case "token": {
       if (has("--rotate")) {
+        if (process.env.SKYDIVE_TANDEM_TOKEN) {
+          console.error("The token comes from SKYDIVE_TANDEM_TOKEN. Change it there.");
+          return 1;
+        }
         const { rmSync: rmSync3 } = await import("node:fs");
         rmSync3(paths.token, { force: true });
       }

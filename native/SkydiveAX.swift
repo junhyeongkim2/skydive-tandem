@@ -363,29 +363,51 @@ if command == "hide" {
   finish(["hide_sent": press(hide)])
 }
 
-/// Empty Skydive's field and make sure it stays empty. A field opened through voice mode takes the new
-/// value, then Skydive puts its own copy of the text back within a second. After hiding the composer and
-/// showing it again from the menu, the change holds.
-func emptyField(_ root: AXUIElement) -> Bool {
-  func field() -> AXUIElement? { launcher(root).flatMap { editor(root, $0) } }
-  func clear() -> Bool {
-    guard let box = field(),
-      AXUIElementSetAttributeValue(box, "AXValue" as CFString, "" as CFString) == .success
-    else { return false }
-    return !wait(1.5) { field().map { get($0, "AXValue") as? String != "" } ?? true }
+/// What the bridge may take out of the field besides the whole task. `start`: the beginning of it, after typing
+/// was cut short. `damaged`: also the task with a few keys missing, for the command that typed it just now.
+/// Anything else may be the user's and is never removed.
+enum Remains { case nothing, start, damaged }
+
+func isOurs(_ value: String, _ text: String, _ remains: Remains) -> Bool {
+  if value == text { return true }
+  guard remains != .nothing, value.utf16.count >= 10 else { return false }
+  if text.hasPrefix(value) { return true }
+  guard remains == .damaged, value.utf16.count * 10 >= text.utf16.count * 8 else { return false }
+  var rest = Substring(text)
+  for character in value {
+    guard let at = rest.firstIndex(of: character) else { return false }
+    rest = rest[rest.index(after: at)...]
   }
-  if clear() { return true }
-  guard let hide = hideItem(root), press(hide), wait(3, { launcher(root) == nil }) else { return false }
+  return true
+}
+
+/// Take the bridge's text out of Skydive's field. A field opened through voice mode keeps its own copy of
+/// the text: emptied in place it looks empty, and the text is back a second later or the next time it opens.
+/// So the composer is always hidden and shown again, and emptied there if the text is back.
+/// What the field holds is checked before every change. True only when this removed the text: text that
+/// left the field by itself was sent.
+func takeBack(_ root: AXUIElement, _ text: String, _ remains: Remains = .nothing) -> Bool {
+  var removed = false
+  func field() -> AXUIElement? { launcher(root).flatMap { editor(root, $0) } }
+  func value() -> String? { field().flatMap { get($0, "AXValue") as? String } }
+  func clear() -> Bool {
+    guard let box = field(), let now = value(), isOurs(now, text, remains) else { return false }
+    if AXUIElementSetAttributeValue(box, "AXValue" as CFString, "" as CFString) == .success { removed = true }
+    return !wait(1) { value().map { isOurs($0, text, remains) } ?? true }
+  }
+  _ = clear()
+  // Something else in the field by now is the user's.
+  guard removed, let now = value(), now.isEmpty || isOurs(now, text, remains) else { return false }
+  guard let hide = hideItem(root), press(hide), wait(3, { launcher(root) == nil }) else { return now.isEmpty }
   pause(0.5)
   guard let show = sessionItem(root, "Show Composer"), press(show), wait(3, { field() != nil }) else {
     return false
   }
   pause(0.5)
-  return clear()
+  return value() == "" || clear()
 }
 
-// Take back a draft nobody sent. Only text the bridge wrote is removed: the whole task, or the start of
-// it when the helper was stopped while typing. Keys already on their way get a moment to arrive.
+// Take back a draft nobody sent. Keys already on their way get a moment to arrive.
 if command == "clear" {
   guard let app = current(), app.processIdentifier == input["pid"] as? Int32,
     let text = input["text"] as? String, !text.isEmpty
@@ -395,10 +417,7 @@ if command == "clear" {
     launcher(root).flatMap { editor(root, $0) }.flatMap { get($0, "AXValue") as? String }
   }
   _ = wait(1) { value() == text }
-  guard let written = value(),
-    written == text || (written.utf16.count >= 10 && text.hasPrefix(written))
-  else { finish(["cleared": false]) }
-  finish(["cleared": emptyField(root)])
+  finish(["cleared": takeBack(root, text, input["partial"] as? Bool == true ? .start : .nothing)])
 }
 
 /// How Skydive itself filed the task. Reads its local task store read-only and only ever reports
@@ -410,6 +429,7 @@ if command == "record" {
     "Library/Application Support/com.openai.sky.dive/Tasks")
   let stores =
     (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
+  var readable = false
   for store in stores {
     let path = store.appendingPathComponent("primary.sqlite3")
     var db: OpaquePointer?
@@ -433,15 +453,18 @@ if command == "record" {
       guard let bytes = sqlite3_column_blob(query, 0),
         let task = try? JSONSerialization.jsonObject(
           with: Data(bytes: bytes, count: Int(sqlite3_column_bytes(query, 0)))) as? Record,
-        task["request"] as? String == text, (task["created"] as? Double ?? 0) >= since,
+        let request = task["request"] as? String, let created = task["created"] as? Double,
         let state = task["state"] as? String
       else { continue }
+      // A store whose records look different after an update proves nothing about a missing one.
+      readable = true
+      guard request == text, created >= since else { continue }
       var result: Record = ["found": true, "state": state]
       if let reason = task["reason"] as? String { result["reason"] = reason }
       finish(result)
     }
   }
-  finish(["found": false])
+  finish(["found": false, "readable": readable])
 }
 
 // MARK: - Sending a task without a person
@@ -520,13 +543,15 @@ if command == "send" {
   guard wait(6, { field() != nil }), let box = field(), let window = launcher(root) else {
     fail("skydive_editor_unavailable")
   }
+  // A draft in a hidden composer only shows now. It may be the user's.
   guard value() == "" else { fail("existing_draft") }
   AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
   AXUIElementPerformAction(window, "AXRaise" as CFString)
   AXUIElementSetAttributeValue(box, "AXFocused" as CFString, kCFBooleanTrue)
   pause(0.3)
   func giveUp(_ code: String) -> Never {
-    if field() != nil && value() != "" { _ = emptyField(root) }
+    // "a" is the test key below. Nothing else is taken out of the field unless it is this task.
+    if value() == "a" { _ = takeBack(root, "a") } else { _ = takeBack(root, text, .damaged) }
     fail(code)
   }
   key(0, "a", to: pid)

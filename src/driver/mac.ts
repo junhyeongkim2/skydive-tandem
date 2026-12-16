@@ -137,7 +137,7 @@ export class MacDriver implements SkydiveDriver {
     return (await helper("draft", { text: q.text, pid: q.targetPid }, 20000)) as unknown as DraftResult;
   }
 
-  async clearDraft(q: { pid: number; text: string }): Promise<boolean> {
+  async clearDraft(q: { pid: number; text: string; partial?: boolean }): Promise<boolean> {
     try {
       return (await helper("clear", q, 15_000)).cleared === true;
     } catch {
@@ -154,7 +154,8 @@ export class MacDriver implements SkydiveDriver {
   async record(q: { text: string; since: number }): Promise<TaskRecord | null> {
     try {
       const r = await helper("record", { text: q.text, since: q.since / 1000 }, 3000);
-      return r.found === true ? { state: String(r.state), reason: r.reason as string | undefined } : null;
+      if (r.found === true) return { state: String(r.state), reason: r.reason as string | undefined };
+      return r.readable === true ? { state: "none" } : null;
     } catch {
       return null;
     }

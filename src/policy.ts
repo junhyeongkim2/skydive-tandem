@@ -31,6 +31,8 @@ const verbs = (list: string) =>
 
 const rule = (reason: string, english: string, korean: string): Rule => ({ reason, pattern: new RegExp(`${english}|${korean}`, "i") });
 
+const CARD = "payment card details";
+
 const BLOCKED: Rule[] = [
   rule(
     "credentials (passwords, one-time codes, keys)",
@@ -40,18 +42,42 @@ const BLOCKED: Rule[] = [
     ),
     "비밀\\s*번호|패스워드|인증\\s*번호|인증\\s*코드|시드\\s*구문|개인\\s*키",
   ),
-  rule("payment card details", whole("credit[ _-]?cards?|card[ _-]?numbers?|cvv|cvc|security codes?"), "카드\\s*번호|신용\\s*카드"),
+  rule(CARD, whole("credit[ _-]?cards?|card[ _-]?numbers?|cvv|cvc|security codes?"), "카드\\s*번호|신용\\s*카드"),
 ];
+
+/** How card numbers start and how long they are: Visa, Mastercard, Amex, Diners, JCB, Discover and UnionPay. */
+const CARD_SHAPE = /^(?:4(?:\d{12}|\d{15}|\d{18})|5[1-5]\d{14}|2[2-7]\d{14}|3[47]\d{13}|3[068]\d{12}|35\d{14}|6\d{15,18})$/;
+
+/** A card number typed out, alone or next to other digits such as its expiry date. The check digit has to be right. */
+export function hasCardNumber(text: string): boolean {
+  for (const [run] of text.normalize("NFKC").replace(/[\u2010-\u2015\u2212]/g, "-").matchAll(/(?<![\d.])\d+(?:[ -]\d+)*(?!\.?\d)/g)) {
+    const groups = run.split(/[ -]/);
+    for (let from = 0; from < groups.length; from++) {
+      let digits = "";
+      for (let to = from; to < groups.length && digits.length < 19; to++) {
+        digits += groups[to];
+        if (CARD_SHAPE.test(digits) && luhn(digits)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function luhn(digits: string): boolean {
+  const sum = [...digits].reverse().map(Number).reduce((t, d, i) => t + (i % 2 ? (d > 4 ? d * 2 - 9 : d * 2) : d), 0);
+  return sum % 10 === 0;
+}
 
 const RISKY: Rule[] = [
   rule(
     "sends or publishes something",
     // "email" as a verb. "The Email field" is only a place to type.
     whole(
-      `${verbs("send message dm tweet post publish upload share submit invite deploy release push")}|sent|repl(?:y|ies|ied|ying)|` +
+      `${verbs("send resend message dm tweet retweet post repost publish upload share submit invite deploy release push")}|(?:re)?sent|repl(?:y|ies|ied|ying)|` +
+        "forward(?:s|ed|ing)? (?:(?:the|this|that|it|an?|my|all)(?![a-z]) ?)?(?:(?:last|latest|new|first) )?(?:e-?mails?|mails?|messages?|threads?|conversations?|chats?|notes?|files?|to)|" +
         "e-?mail(?:s|ed|ing)?(?![a-z])(?!\\s*(?:field|box|address|input|column|label|textbox|text field)(?![a-z]))",
     ),
-    "전송|보내|발송|게시|포스팅|업로드|공유|배포|출시|제출|초대|답장",
+    "전송|보[내낼낸냅냈]|발송|전달|게시|포스팅|업로드|공유|배포|출시|제출|초대|답장",
   ),
   rule(
     "creates an account",
@@ -62,30 +88,36 @@ const RISKY: Rule[] = [
   ),
   rule(
     "deletes or overwrites",
-    whole(`${verbs("delete remove erase wipe format uninstall overwrite reset")}|empty(?:ing)? (?:the )?trash`),
-    "삭제|지우|초기화|덮어|포맷|제거",
+    whole(`${verbs("delete remove erase wipe format uninstall overwrite reset discard")}|empt(?:y|ies|ied|ying) (?:the )?(?:trash|bin)|to (?:the )?(?:trash|(?:recycle )?bin)`),
+    "삭제|지[우운울웁워웠]|초기화|덮어|포맷|제거|휴지통|탈퇴",
   ),
   rule(
     "spends money",
-    whole(`${verbs("buy purchase pay checkout order subscribe donate transfer")}|check(?:ing)? out|bought|paid`),
-    "결제|구매|구입|주문|구독|송금|이체",
+    whole(`${verbs("buy purchase pay checkout order subscribe unsubscribe donate transfer refund withdraw")}|check(?:ing)? out|bought|paid`),
+    "결제|구매|구입|주문|구독|송금|이체|환불|출금|해지",
   ),
   rule(
     "changes the system or runs commands",
-    whole("terminals?|sudo|shell|command lines?|system (?:settings?|preferences?)|permissions?|privacy|firewall|keychains?"),
-    "터미널|권한|시스템\\s*설정|환경\\s*설정|키체인",
+    whole("terminals?|sudo|shell|command lines?|system (?:settings?|preferences?)|permissions?|privacy|firewall|keychains?|" +
+        "(?:chang|updat|modif|edit)(?:e[sd]?|y|ies|ied|ing|s|ed)? (?:[\\w'-]+ ){0,4}(?:settings?|preferences?)"),
+    "터미널|권한|시스템\\s*설정|환경\\s*설정|키체인|설정\\s*(?:을\\s*|값\\s*을?\\s*)?(?:변경|바꾸|바꿔|바꿀|수정)",
   ),
   rule("touches a store console", whole("app store connect|play console|testflight|google play"), "앱\\s*스토어\\s*커넥트|플레이\\s*콘솔"),
 ];
 
-/** One spelling for matching: composed Hangul, plain-width letters, no invisible characters, single spaces. */
-const plain = (text: string) => text.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ");
+/** One spelling for matching: no invisible characters, composed Hangul, plain-width letters, single spaces. */
+const plain = (text: string, invisible = "") =>
+  text.replace(/\p{Cf}/gu, invisible).normalize("NFKC").replace(/\p{Cf}/gu, invisible).replace(/\s+/g, " ");
 
-export function assessRisk(task: string): RiskAssessment {
-  const text = plain(task);
-  const blocked = BLOCKED.filter((r) => r.pattern.test(text)).map((r) => r.reason);
+/** `expected` is the text to look for afterwards. "Wrong password" is fine there, a card number is not. */
+export function assessRisk(task: string, expected = ""): RiskAssessment {
+  // An invisible character can sit inside a word or between two words, so read it both ways.
+  const readings = [plain(task), plain(task, " ")];
+  const hits = (rules: Rule[]) => rules.filter((r) => readings.some((text) => r.pattern.test(text))).map((r) => r.reason);
+  const blocked = hits(BLOCKED);
+  if (!blocked.includes(CARD) && [...readings, plain(expected)].some(hasCardNumber)) blocked.push(CARD);
   if (blocked.length) return { level: "blocked", reasons: blocked };
-  const risky = RISKY.filter((r) => r.pattern.test(text)).map((r) => r.reason);
+  const risky = hits(RISKY);
   if (risky.length) return { level: "risky", reasons: risky };
   return { level: "normal", reasons: [] };
 }
